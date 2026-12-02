@@ -1,0 +1,430 @@
+openapi: 3.0.3
+info:
+  title: Nexus Buyer Checkout API
+  version: 1.0.0
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /addresses:
+    get:
+      summary: List the current buyer's shipping addresses
+      responses:
+        '200':
+          description: Address envelope
+    post:
+      summary: Create a shipping address
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddressInput'
+      responses:
+        '201':
+          description: Created address envelope
+  /addresses/{addressId}:
+    put:
+      summary: Update an owned shipping address
+      parameters:
+        - $ref: '#/components/parameters/addressId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddressInput'
+      responses:
+        '200':
+          description: Updated address envelope
+    delete:
+      summary: Delete an owned shipping address
+      parameters:
+        - $ref: '#/components/parameters/addressId'
+      responses:
+        '200':
+          description: Deletion envelope
+  /shipping/calculate:
+    post:
+      summary: Calculate subtotal and one carrier-specific shipping fee for the cart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ShippingRequest'
+      responses:
+        '200':
+          description: Carrier-specific shipping quote envelope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShippingQuote'
+  /orders/checkout:
+    post:
+      summary: Create pending seller orders with the selected cart shipping fee applied once
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema:
+            type: string
+            maxLength: 200
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [addressId, items, paymentMethod, shippingMethod]
+              properties:
+                addressId:
+                  type: string
+                  pattern: '^[0-9]+$'
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 30
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [skuId, quantity]
+                    properties:
+                      skuId: { type: string, pattern: '^[0-9]+$' }
+                      quantity: { type: integer, minimum: 1, maximum: 99 }
+                paymentMethod:
+                  type: string
+                  enum: [COD, VNPAY, MOMO, STRIPE, VIETQR]
+                shippingMethod:
+                  type: string
+                  enum: [GHN, GHTK]
+      responses:
+        '201':
+          description: Created checkout envelope
+        '409':
+          description: Inventory or checkout conflict
+  /orders/auction/{auctionId}/options:
+    get:
+      summary: Read the winner's database-verified auction order options
+      parameters:
+        - in: path
+          name: auctionId
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Auction winner and shipping option envelope
+        '404':
+          description: Auction is not won by the authenticated buyer
+        '409':
+          description: Auction payment deadline has passed
+  /orders/auction/{auctionId}:
+    post:
+      summary: Create or resume the authenticated winner's auction order
+      description: |
+        The server reads winning price, product, owner, and payment deadline from the
+        auction settlement. A new order requires an owned address; resuming an existing
+        order may omit it. The selected online payment method and server-calculated total
+        are persisted with the order in one transaction. COD is not supported for auctions.
+      parameters:
+        - in: path
+          name: auctionId
+          required: true
+          schema: { type: string, format: uuid }
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [shippingMethod, paymentMethod]
+              properties:
+                addressId: { type: string, pattern: '^[0-9]{1,19}$' }
+                shippingMethod: { type: string, enum: [GHN, GHTK] }
+                paymentMethod: { type: string, enum: [VNPAY, MOMO, STRIPE, VIETQR] }
+      responses:
+        '200':
+          description: Existing or newly created auction order envelope
+        '400':
+          description: Invalid order, address, or payment selection
+        '409':
+          description: Payment deadline or idempotency conflict
+  /payments/create-qr:
+    post:
+      summary: Create one VietQR for every seller order in a checkout
+      description: |
+        Submit all order IDs returned by one checkout. The server verifies ownership and
+        that the IDs belong to one idempotent checkout, then generates one QR using the
+        sum of the persisted order totals. A single orderId remains accepted for legacy callers.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [orderIds]
+                  properties:
+                    orderIds:
+                      type: array
+                      minItems: 1
+                      maxItems: 30
+                      uniqueItems: true
+                      items: { type: string, pattern: '^[0-9]+$' }
+                - type: object
+                  additionalProperties: false
+                  required: [orderId]
+                  properties:
+                    orderId: { type: string, pattern: '^[0-9]+$' }
+      responses:
+        '201':
+          description: One offline-generated VietQR payload, SVG data URL, and combined persisted amount
+        '400':
+          description: Invalid or incomplete order group
+        '404':
+          description: Order group not found for the authenticated buyer
+  /payments/check-status/{orderId}:
+    get:
+      summary: Check and automatically reconcile the combined VietQR checkout status
+      description: |
+        Returns success immediately when the checkout is already paid. When SEPAY_API_TOKEN
+        is configured, checks recent incoming SePay transactions for the checkout reference
+        and a transfer amount at least equal to its persisted total, then applies the normal
+        payment callback workflow to the seller orders.
+      parameters:
+        - in: path
+          name: orderId
+          required: true
+          schema: { type: string, pattern: '^[0-9]+$' }
+      responses:
+        '200':
+          description: Combined payment status and checkout amount
+        '404':
+          description: VietQR payment not found
+  /payments/vietqr/webhook:
+    post:
+      summary: Receive an authenticated SePay transfer webhook
+      description: |
+        Authenticates the Authorization Bearer token against SEPAY_WEBHOOK_API_KEY or
+        SEPAY_API_TOKEN. Incoming transfers with a NEXUS order reference and sufficient
+        amount are idempotently applied to the complete checkout and published to active SSE streams.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transferType, transferAmount, content, id]
+              properties:
+                transferType: { type: string, example: in }
+                transferAmount: { oneOf: [{ type: number }, { type: string }] }
+                content: { type: string, example: NEXUS355 }
+                referenceCode: { oneOf: [{ type: string }, { type: number }] }
+                id: { oneOf: [{ type: string }, { type: number }] }
+      responses:
+        '200':
+          description: Event accepted; unmatched/outgoing transactions are ignored
+        '401':
+          description: Missing or invalid SePay Authorization token
+  /payments/vietqr/{orderId}/stream:
+    get:
+      summary: Stream the VietQR payment result using Server-Sent Events
+      description: |
+        Requires the short-lived HttpOnly stream ticket cookie set by create-qr.
+        Sends a `paid` event when the checkout is paid and heartbeat comments every 15 seconds.
+      parameters:
+        - in: path
+          name: orderId
+          required: true
+          schema: { type: string, pattern: '^[0-9]+$' }
+      responses:
+        '200':
+          description: Server-Sent Events stream
+          content:
+            text/event-stream:
+              schema: { type: string }
+        '401':
+          description: Missing, expired, or invalid stream ticket
+  /payments/mock-success:
+    post:
+      summary: Mark all pending seller orders paid in development only
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [orderId]
+              properties:
+                orderId: { type: string, pattern: '^[0-9]+$' }
+      responses:
+        '200':
+          description: Development payment accepted
+  /orders/{orderId}:
+    get:
+      summary: Read the current buyer's order and payment status
+      description: Includes estimatedDeliveryDate when the latest non-cancelled shipment has a delivery estimate.
+      parameters:
+        - in: path
+          name: orderId
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9]+$'
+      responses:
+        '200':
+          description: Order envelope
+  /orders:
+    get:
+      summary: List the current buyer's orders, newest first
+      description: |
+        Each order includes item names, quantities, unit prices and line subtotals saved at purchase.
+        Item thumbnails come from the catalog. A product link is available only when the product is active.
+        estimatedDeliveryDate is included when the latest non-cancelled shipment has a delivery estimate.
+        buyerConfirmedAt indicates confirmed receipt. Submitted reviews include buyerRatingScore, an optional
+        buyerRatingComment and buyerRatingImageIds for authenticated photo retrieval.
+        With paging parameters, data contains items (up to 10 orders), page, pageSize, total,
+        and counts for the buyer's status tabs. Search uses the order code or saved item name.
+        Without query parameters, data is the legacy order array.
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, maximum: 100000, default: 1 }
+        - in: query
+          name: status
+          schema: { type: string, enum: [ALL, PACKING, SHIPPING, COMPLETED, RATING, CANCELLED], default: ALL }
+        - in: query
+          name: search
+          schema: { type: string, maxLength: 255 }
+        - in: query
+          name: period
+          schema: { type: string, enum: [ALL, 30_DAYS, 90_DAYS], default: ALL }
+        - in: query
+          name: sort
+          schema: { type: string, enum: [NEWEST, OLDEST], default: NEWEST }
+      responses:
+        '200':
+          description: Orders envelope
+  /orders/{orderId}/confirm-receipt:
+    post:
+      summary: Confirm receipt of a delivered order
+      description: Records receipt for a delivered or completed order. A complaint blocks confirmation until Support resolves it and allows confirmation. A repeat of an existing confirmation returns the original timestamp.
+      parameters:
+        - in: path
+          name: orderId
+          required: true
+          schema:
+            oneOf:
+              - { type: string, format: uuid }
+              - { type: string, pattern: '^[0-9]{1,19}$' }
+      responses:
+        '200':
+          description: Success envelope containing data.buyerConfirmedAt (ISO date-time)
+        '404':
+          description: Order does not belong to the buyer or does not exist
+        '409':
+          description: Order has not been delivered
+  /orders/payment-callback/{provider}:
+    post:
+      summary: Receive a signed provider callback (generic scaffold contract)
+      description: |
+        The raw JSON body must be signed with HMAC-SHA256 using PAYMENT_CALLBACK_SECRET.
+        Send the lowercase hexadecimal digest in X-Nexus-Signature. This generic contract
+        is not a substitute for native VNPAY, MoMo, or Stripe signature verification.
+      security: []
+      parameters:
+        - in: path
+          name: provider
+          required: true
+          schema:
+            type: string
+            enum: [VNPAY, MOMO, STRIPE]
+        - in: header
+          name: X-Nexus-Signature
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventId, paymentId, orderId, provider, status]
+              properties:
+                eventId: { type: string }
+                paymentId: { type: string }
+                orderId: { type: string }
+                provider: { type: string, enum: [VNPAY, MOMO, STRIPE] }
+                status: { type: string, enum: [SUCCEEDED, FAILED] }
+                providerReference: { type: string }
+                errorCode: { type: string }
+      responses:
+        '200':
+          description: Callback processed or ignored as a duplicate
+        '401':
+          description: Signature invalid
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    addressId:
+      in: path
+      name: addressId
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9]+$'
+  schemas:
+    AddressInput:
+      type: object
+      additionalProperties: false
+      required: [recipientName, phone, addressLine, province]
+      properties:
+        recipientName: { type: string, minLength: 1, maxLength: 150 }
+        phone: { type: string, minLength: 8, maxLength: 20 }
+        addressLine: { type: string, minLength: 1, maxLength: 300 }
+        ward: { type: string, maxLength: 120 }
+        district: { type: string, maxLength: 120 }
+        province: { type: string, minLength: 1, maxLength: 120 }
+        postalCode: { type: string, maxLength: 20 }
+        country: { type: string, default: Vietnam }
+        isDefault: { type: boolean, default: false }
+    ShippingRequest:
+      type: object
+      additionalProperties: false
+      required: [addressId, items, shippingMethod]
+      properties:
+        addressId: { type: string, pattern: '^[0-9]+$' }
+        items:
+          type: array
+          minItems: 1
+          maxItems: 30
+          items:
+            type: object
+            additionalProperties: false
+            required: [skuId, quantity]
+            properties:
+              skuId: { type: string, pattern: '^[0-9]+$' }
+              quantity: { type: integer, minimum: 1, maximum: 99 }
+        shippingMethod: { type: string, enum: [GHN, GHTK] }
+    ShippingQuote:
+      type: object
+      required: [subtotal, shippingFee, totalAmount, currency, shippingMethod]
+      properties:
+        subtotal: { type: number }
+        shippingFee: { type: number }
+        totalAmount: { type: number }
+        currency: { type: string, enum: [VND] }
+        shippingMethod: { type: string, enum: [GHN, GHTK] }

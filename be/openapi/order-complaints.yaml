@@ -1,0 +1,184 @@
+openapi: 3.0.3
+info:
+  title: Nexus Order Complaints API
+  version: 1.0.0
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /buyer/order-complaints:
+    get:
+      summary: List complaints submitted by the current buyer
+      responses:
+        '200':
+          description: Envelope containing an array of complaints
+        '403': { description: Buyer access required }
+  /buyer/orders/{orderId}/complaint:
+    post:
+      summary: Submit one complaint for a delivered order owned by the current buyer
+      parameters:
+        - in: path
+          name: orderId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [subject, description, photos]
+              properties:
+                subject: { type: string, minLength: 1, maxLength: 120 }
+                description: { type: string, minLength: 1, maxLength: 2000 }
+                photos:
+                  type: array
+                  minItems: 1
+                  maxItems: 3
+                  items: { type: string, format: binary, description: JPEG or PNG up to 5 MB }
+      responses:
+        '201': { description: Envelope containing the new complaint UUID and code }
+        '400': { description: Invalid subject, description, or order identifier }
+        '403': { description: Buyer access required }
+        '404': { description: Order not found in the buyer's orders }
+        '409': { description: Order not delivered or complaint already exists }
+  /support/order-complaints:
+    get:
+      summary: List order complaints for Support
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: status
+          schema: { type: string, enum: [OPEN, IN_PROGRESS, WAITING_SELLER, SELLER_RESPONDED, RESOLVED] }
+        - $ref: '#/components/parameters/ComplaintFilterId'
+      responses:
+        '200': { description: 'Envelope containing items (up to ten complaints) and hasNext' }
+        '403': { description: Support access required }
+  /support/order-complaints/{id}/forward:
+    post:
+      summary: Assign the complaint to the current Support user and forward it to the seller with a 24-hour response window
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+      responses:
+        '204': { description: Complaint moved to WAITING_SELLER }
+        '403': { description: Support access required }
+        '409': { description: Complaint unavailable for forwarding }
+  /seller/order-complaints:
+    get:
+      summary: List complaints forwarded for orders belonging to the current seller
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - $ref: '#/components/parameters/ComplaintFilterId'
+      responses:
+        '200': { description: 'Envelope containing items (up to ten complaints) and hasNext' }
+        '403': { description: Seller access required }
+  /seller/order-complaints/{id}/respond:
+    post:
+      summary: Accept the complaint or submit an evidence-backed objection before the deadline
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [agrees]
+              properties:
+                agrees: { type: string, enum: ['true', 'false'] }
+                message: { type: string, maxLength: 2000, description: Required for an objection }
+                photos:
+                  type: array
+                  minItems: 1
+                  maxItems: 3
+                  description: Required for an objection
+                  items: { type: string, format: binary, description: JPEG or PNG up to 5 MB }
+      responses:
+        '204': { description: Acceptance resolves and records a violation. An objection is returned to Support. }
+        '400': { description: Invalid response }
+        '403': { description: Seller access required }
+        '409': { description: Complaint unavailable for response by this seller }
+  /support/order-complaints/{id}/resolve:
+    post:
+      summary: Record a resolution after a seller reply or after the response deadline
+      parameters:
+        - $ref: '#/components/parameters/ComplaintId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [resolution, sellerAtFault, allowReceiptConfirmation]
+              properties:
+                resolution: { type: string, minLength: 1, maxLength: 2000 }
+                sellerAtFault: { type: boolean, description: Record the monthly penalty only when true }
+                allowReceiptConfirmation: { type: boolean }
+                timeoutReason: { type: string, minLength: 1, maxLength: 1000, description: Required when resolving an unanswered complaint after the deadline }
+      responses:
+        '204': { description: Complaint moved to RESOLVED and resolution saved }
+        '400': { description: Invalid resolution }
+        '403': { description: Support access required }
+        '409': { description: Complaint unavailable, waiting for seller, or assigned to another agent }
+  /{role}/order-complaints/evidence/{id}:
+    get:
+      summary: Download an evidence image within the authenticated role's scope
+      parameters:
+        - in: path
+          name: role
+          required: true
+          schema: { type: string, enum: [buyer, seller, support, admin] }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Private image response
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+        '403': { description: Role or permission denied }
+        '404': { description: Image not found within the permitted scope }
+  /admin/seller-violations:
+    get:
+      summary: List confirmed seller violations for a calendar month in Vietnam
+      parameters:
+        - in: query
+          name: month
+          required: true
+          schema: { type: string, pattern: '^[1-9][0-9]{3}-(0[1-9]|1[0-2])$' }
+        - in: query
+          name: seller
+          schema: { type: string, maxLength: 120 }
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+      responses:
+        '200': { description: Envelope containing up to ten violations and hasNext }
+        '403': { description: Admin role and REPUTATION.PENALTY.VIEW required }
+components:
+  parameters:
+    ComplaintFilterId:
+      in: query
+      name: id
+      schema: { type: string, format: uuid }
+    ComplaintId:
+      in: path
+      name: id
+      required: true
+      schema: { type: string, format: uuid }
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

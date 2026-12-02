@@ -1,0 +1,19 @@
+import { AdminRowAction } from '../../../components/shared/AdminRowAction';
+import type { SellerAuctionItem } from '../types/seller-auction-types';
+import { AUCTION_STATUS_BADGE_CLASSES as badge,AUCTION_STATUS_LABELS as labels,auctionTiming,canConfigureAuction,formatAuctionDateTime as date,formatAuctionVnd as money } from '../utils/auction-formatters';
+export interface SellerAuctionTableProps { items:SellerAuctionItem[];now:number;onView:(id:string)=>void;onEdit:(id:string)=>void;onCancel:(item:SellerAuctionItem)=>void }
+export function SellerAuctionTable({items,now,onView,onEdit,onCancel}:SellerAuctionTableProps) {
+  const status=(item:SellerAuctionItem)=><span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-medium ${badge[item.status]??'border-slate-200 bg-slate-50 text-slate-600'}`}><span className={`size-1.5 rounded-full bg-current ${item.status==='ACTIVE'?'animate-pulse':''}`}/>{labels[item.status]??item.status}</span>;
+  const timing=(item:SellerAuctionItem)=>{const time=auctionTiming(item,now);return <div><p className={`text-xs font-medium ${time.urgent?'text-amber-700':'text-slate-600'}`}>{time.label}</p><p className="mt-1 text-xs text-slate-400">{date(item.status==='SCHEDULED'?item.start_at:item.end_at)}</p></div>;};
+  const actions=(item:SellerAuctionItem)=><div className="flex items-center gap-2">
+    <AdminRowAction action="view" label="Xem chi tiết phiên" onClick={()=>onView(item.auction_id)} />
+    {canConfigureAuction(item,now)&&<>
+      <AdminRowAction action="edit" label="Sửa phiên" onClick={()=>onEdit(item.auction_id)} />
+      <AdminRowAction action="delete" label="Hủy phiên" onClick={()=>onCancel(item)} />
+    </>}
+  </div>;
+  return <>
+    <div className="hidden overflow-x-auto lg:block"><table className="w-full text-left text-sm"><thead className="border-y border-slate-100 bg-slate-50 text-xs text-slate-600"><tr>{['Sản phẩm / Mã phiên','Trạng thái','Giá khởi điểm','Giá hiện tại','Thời gian','Thao tác'].map(label=><th key={label} className="whitespace-nowrap px-5 py-4 font-medium">{label}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{items.map(item=><tr key={item.auction_id} className="transition hover:bg-emerald-50/25"><td className="max-w-64 px-5 py-5"><button onClick={()=>onView(item.auction_id)} className="line-clamp-2 text-left font-semibold text-slate-800 hover:text-emerald-700">{item.product_name}</button><p title={item.auction_code} className="mt-1.5 max-w-48 truncate font-mono text-[11px] text-slate-400">{item.auction_code}</p></td><td className="px-5 py-5">{status(item)}</td><td className="whitespace-nowrap px-5 py-5 text-slate-500">{money(item.starting_price)}</td><td className="whitespace-nowrap px-5 py-5 font-semibold text-emerald-700">{money(item.current_price)}</td><td className="min-w-44 px-5 py-5">{timing(item)}</td><td className="whitespace-nowrap px-5 py-5">{actions(item)}</td></tr>)}</tbody></table></div>
+    <div className="divide-y divide-slate-100 lg:hidden">{items.map(item=><article key={item.auction_id} className="space-y-4 p-5"><div className="flex items-start justify-between gap-3"><button onClick={()=>onView(item.auction_id)} className="text-left font-semibold text-slate-900">{item.product_name}</button>{status(item)}</div><p title={item.auction_code} className="truncate font-mono text-xs text-slate-400">{item.auction_code}</p><dl className="grid grid-cols-2 gap-4 rounded-xl bg-slate-50 p-4 text-sm"><div><dt className="text-xs text-slate-500">Giá khởi điểm</dt><dd className="mt-1 font-medium">{money(item.starting_price)}</dd></div><div><dt className="text-xs text-slate-500">Giá hiện tại</dt><dd className="mt-1 font-semibold text-emerald-700">{money(item.current_price)}</dd></div></dl><div className="flex flex-wrap items-center justify-between gap-3">{timing(item)}{actions(item)}</div></article>)}</div>
+  </>;
+}

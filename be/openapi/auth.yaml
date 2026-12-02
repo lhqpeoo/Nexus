@@ -1,0 +1,429 @@
+openapi: 3.0.3
+info:
+  title: NEXUS User Authentication API
+  version: 1.3.0
+  description: Internal username/password JWT authentication. OAuth2 provider integration is not implemented. Dashboard data is not connected.
+servers:
+  - url: /api/v1
+paths:
+  /auth/forgot-password:
+    post:
+      summary: Request a password-reset OTP by registered email
+      description: >-
+        Anonymous same-origin entry point. Returns the same 202 message for absent,
+        deleted, inactive, unauthorized, throttled accounts and SMTP delivery failure.
+        This response does not assert delivery. Requires configured SMTP globally.
+        Eligible accounts need PROFILE.RESET_PASSWORD. Issues a purpose/account/password-bound
+        HMAC OTP, six digits, valid for five minutes. Sixty-second cooldown and at most
+        five issuances per account per hour are persisted in DB. A newly issued code
+        revokes earlier unused reset codes. Does not change email verification or lockout.
+        SMTP runs after commit; no OTP, account identity or delivery status is returned.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/NexusRequest'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email]
+              properties:
+                email: { type: string, format: email, maxLength: 255, description: Trimmed and normalized to lowercase }
+      responses:
+        '202':
+          description: Generic recovery instructions; delivery is not guaranteed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PasswordResetMessage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth/reset-password:
+    post:
+      summary: Consume an email OTP and replace the account password
+      description: >-
+        Anonymous same-origin POST. Requires a valid unused five-minute reset OTP
+        and current PROFILE.RESET_PASSWORD privilege on an ACTIVE nondeleted account.
+        Five wrong attempts revoke the OTP; failed attempts commit before returning 400.
+        Rechecks PASSWORD_POLICY=STANDARD. Atomically hashes/replaces the password,
+        consumes reset codes, revokes all user sessions and refresh tokens, appends
+        PROFILE.RESET_PASSWORD audit and UserPasswordReset outbox. Only one concurrent
+        submission can succeed. Replays fail; do not automatically retry after timeout.
+        No session is issued. Does not unlock an account or verify its email.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/NexusRequest'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, code, password, confirmPassword]
+              properties:
+                email: { type: string, format: email, maxLength: 255 }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+                password: { type: string, minLength: 8, maxLength: 72, format: password, description: At least one ASCII uppercase and lowercase letter and digit; at most 72 UTF-8 bytes }
+                confirmPassword: { type: string, minLength: 1, maxLength: 72, format: password, description: Must match password }
+      responses:
+        '200':
+          description: Password changed and old sessions revoked; sign in again
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PasswordResetMessage' }
+        '400':
+          description: VALIDATION_ERROR or PASSWORD_RESET_INVALID (incorrect, expired, consumed, revoked, exhausted or ineligible)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503':
+          description: SERVICE_UNAVAILABLE or PASSWORD_RESET_POLICY_INVALID; transaction rolled back
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+  /auth/register:
+    post:
+      summary: Register a BUYER account requiring email verification
+      description: Anonymous same-origin entry point. Requires ALLOW_SELF_REGISTRATION=true, DEFAULT_USER_ROLE=BUYER and PASSWORD_POLICY=STANDARD. Creates profile, role, default address, audit, UserRegistered outbox and hashed verification token atomically. SMTP is sent after commit. No session is issued. SMTP must be configured before creating an account.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/NexusRequest'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegistrationInput' }
+      responses:
+        '202':
+          description: Pending account created. emailDelivery=sent means SMTP accepted the message; failed means the pending account exists but email must be resent. No OTP or password is returned. A five-minute resend authorization is returned as verificationChallenge.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RegistrationResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: ACCOUNT_EXISTS; one or more identifiers are already used (including deleted accounts)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth/verify-email:
+    post:
+      summary: Verify an account with a six-digit email OTP
+      description: Anonymous same-origin POST with username and six-digit code. Codes expire after five minutes and are single-use. Five wrong attempts revoke the code. Attempts are serialized and persisted per account. No login session is issued. Old link tokens are rejected.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/NexusRequest'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, code]
+              properties:
+                username: { type: string, minLength: 3, maxLength: 100 }
+                code: { type: string, pattern: '^[0-9]{6}$' }
+      responses:
+        '200':
+          description: Email verified, login is now allowed subject to account status and privileges
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message: { type: string }
+        '400':
+          description: VALIDATION_ERROR or VERIFICATION_INVALID (incorrect, expired, revoked, consumed OTP or exhausted attempts)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth/resend-verification:
+    post:
+      summary: Request another verification OTP with a pending-login challenge or registration credentials
+      description: After a correct pending login, submit only the short-lived resendToken from verificationChallenge; it authorizes only resend for that user, not login. Account eligibility and password proof are rechecked. The legacy username/password flow retains its generic response. One request per account per 60 seconds and at most 5 token issuances per hour. A new OTP invalidates previous unused codes. No password reset or role changes.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/NexusRequest'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [resendToken]
+                  properties:
+                    resendToken: { type: string, maxLength: 4096, description: Five-minute JWT from verificationChallenge on registration or a correct pending login }
+                - type: object
+                  additionalProperties: false
+                  required: [username, password]
+                  properties:
+                    username: { type: string, minLength: 1, maxLength: 100 }
+                    password: { type: string, minLength: 1, maxLength: 256, format: password }
+      responses:
+        '202':
+          description: Request processed; sent=SMTP accepted a challenge-authorized resend, unknown=generic legacy response, failed=SMTP failed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RegistrationResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /health:
+    get:
+      summary: Process health
+      responses:
+        '200':
+          description: Process is running; not a database readiness assertion
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok] }
+  /auth/login:
+    post:
+      summary: Authenticate an existing account by username and password
+      description: Anonymous entry point. Server checks AUTH.LOGIN after credential validation. No role is accepted from client. Five failures (configured in DB) lock the account for configured 15 minutes.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/NexusRequest'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [username, password]
+              properties:
+                username: { type: string, minLength: 1, maxLength: 100 }
+                password: { type: string, minLength: 1, maxLength: 256, format: password }
+      responses:
+        '200': { $ref: '#/components/responses/Session' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth/refresh:
+    post:
+      summary: Rotate refresh cookie and issue access token
+      description: Only a refresh reporting user activity extends a valid session. Reuse of a revoked refresh token revokes its session. Clients must serialize refresh requests.
+      security: [{ RefreshCookie: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/NexusRequest'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                activityAgeMs:
+                  type: integer
+                  minimum: 0
+                  description: Milliseconds elapsed since the last user interaction. Omit for background refreshes.
+      responses:
+        '200': { $ref: '#/components/responses/Session' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth/logout:
+    post:
+      summary: Validate and revoke current session and all its refresh tokens
+      description: Requires AUTH.LOGOUT. Returns 401 for already invalid/revoked session, not fake success. Records UserLoggedOut in outbox atomically.
+      security: [{ Bearer: [] }]
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/NexusRequest'
+      requestBody: { $ref: '#/components/requestBodies/Empty' }
+      responses:
+        '204':
+          description: Session revoked, refresh cookie cleared, no response body
+          headers:
+            Set-Cookie: { schema: { type: string }, description: Expired nexus_refresh cookie }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/TooLarge' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth/me:
+    get:
+      summary: Read current user identity and current DB permissions
+      description: Requires PROFILE.VIEW and an active session/account with AUTH.LOGIN.
+      security: [{ Bearer: [] }]
+      responses:
+        '200':
+          description: Current identity
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, sessionExpiresAt]
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+                  sessionExpiresAt: { type: string, format: date-time }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+  /auth/portals/{role}:
+    get:
+      summary: Authorize the user's assigned portal
+      description: Checks role membership in DB. No business data and no cross-domain queries. Does not authorize future business endpoints.
+      security: [{ Bearer: [] }]
+      parameters:
+        - name: role
+          in: path
+          required: true
+          schema: { type: string, enum: [ADMIN, BUYER, SELLER, SUPPORT] }
+      responses:
+        '200':
+          description: Authorized portal; business data not connected
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [role, user, dataStatus]
+                properties:
+                  role: { type: string, enum: [ADMIN, BUYER, SELLER, SUPPORT] }
+                  user: { $ref: '#/components/schemas/User' }
+                  dataStatus: { type: string, enum: [NOT_CONNECTED] }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+components:
+  securitySchemes:
+    Bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+    RefreshCookie: { type: apiKey, in: cookie, name: nexus_refresh }
+  parameters:
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      schema: { type: string, format: uri }
+      description: Must match configured FRONTEND_ORIGIN exactly
+    NexusRequest:
+      name: X-Nexus-Request
+      in: header
+      required: true
+      schema: { type: string, enum: ['1'] }
+  requestBodies:
+    Empty:
+      content:
+        application/json:
+          schema: { type: object, additionalProperties: false }
+  schemas:
+    PasswordResetMessage:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string, description: Vietnamese user-facing instructions }
+    RegistrationInput:
+      type: object
+      additionalProperties: false
+      required: [username, name, email, phone, identityNumber, gender, dateOfBirth, address, password, confirmPassword]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 100, pattern: '^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$', description: Trimmed and normalized to lowercase }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        email: { type: string, format: email, maxLength: 255, description: Trimmed and normalized to lowercase }
+        phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
+        identityNumber: { type: string, minLength: 6, maxLength: 50, pattern: '^[A-Za-z0-9-]{6,50}$' }
+        gender: { type: string, enum: [MALE, FEMALE, OTHER, UNSPECIFIED] }
+        dateOfBirth: { type: string, format: date, description: From 1900-01-01 through current UTC date }
+        address: { type: string, minLength: 1, maxLength: 255 }
+        password: { type: string, minLength: 8, maxLength: 72, format: password, description: 'At least one ASCII uppercase, lowercase and digit; at most 72 UTF-8 bytes' }
+        confirmPassword: { type: string, minLength: 1, maxLength: 72, format: password, description: Must match password }
+    RegistrationResult:
+      type: object
+      required: [verificationRequired, emailDelivery, message]
+      properties:
+        verificationRequired: { type: boolean, enum: [true] }
+        verificationChallenge:
+          type: object
+          required: [resendToken, expiresAt]
+          properties:
+            resendToken: { type: string }
+            expiresAt: { type: string, format: date-time }
+        emailDelivery: { type: string, enum: [sent, failed, unknown] }
+        message: { type: string }
+    User:
+      type: object
+      required: [id, username, name, email, roles, permissions]
+      properties:
+        id: { type: string, pattern: '^[0-9]+$', description: BIGINT returned as decimal string }
+        username: { type: string }
+        name: { type: string }
+        email: { type: string, format: email }
+        roles: { type: array, items: { type: string }, description: 'Actual assigned roles, possibly multiple; USER is not automatically BUYER' }
+        permissions: { type: array, items: { type: string } }
+    Session:
+      type: object
+      required: [user, accessToken, accessExpiresAt, sessionExpiresAt]
+      properties:
+        user: { $ref: '#/components/schemas/User' }
+        accessToken: { type: string }
+        accessExpiresAt: { type: string, format: date-time }
+        sessionExpiresAt: { type: string, format: date-time }
+    Error:
+      type: object
+      required: [code, message, traceId]
+      properties:
+        code: { type: string }
+        message: { type: string, description: Safe Vietnamese message }
+        traceId: { type: string, format: uuid }
+        verificationChallenge:
+          type: object
+          description: Only returned with EMAIL_NOT_VERIFIED after correct credentials on an active unlocked unverified account. Kept only in client memory; not an authenticated session.
+          required: [resendToken, expiresAt]
+          properties:
+            resendToken: { type: string, description: 'Purpose-bound resend JWT, at most five minutes; no password or password hash' }
+            expiresAt: { type: string, format: date-time }
+  responses:
+    Session:
+      description: Authenticated session; refresh token only in HttpOnly SameSite=Strict cookie, Secure in production
+      headers:
+        Set-Cookie: { schema: { type: string }, description: nexus_refresh; Path=/api/v1/auth; HttpOnly; SameSite=Strict; session idle expiry }
+        Cache-Control: { schema: { type: string, enum: [no-store] } }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Session' }
+    BadRequest:
+      description: VALIDATION_ERROR
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: INVALID_CREDENTIALS or SESSION_INVALID; resend may return RESEND_CHALLENGE_INVALID for expired, forged, wrong-purpose or no-longer-eligible challenge
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: PERMISSION_DENIED, ROLE_DENIED, ORIGIN_DENIED, REGISTRATION_DISABLED or EMAIL_NOT_VERIFIED (correct credentials on a pending account)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    TooLarge:
+      description: PAYLOAD_TOO_LARGE (16 KiB body limit)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    RateLimited:
+      description: RATE_LIMITED or VERIFICATION_RATE_LIMITED
+      headers:
+        Retry-After: { schema: { type: integer } }
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unavailable:
+      description: SERVICE_UNAVAILABLE, EMAIL_NOT_CONFIGURED or REGISTRATION_POLICY_INVALID; do not retry credential or session mutations automatically
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }

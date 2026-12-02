@@ -1,0 +1,315 @@
+openapi: 3.0.3
+info:
+  title: NEXUS Buyer Cart API
+  version: 1.0.0
+  description: Authenticated Buyer cart. Uses current PostgreSQL catalog and inventory. No stock reservation, guest cart, payment or checkout-session creation.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /catalog/categories:
+    get:
+      security: []
+      summary: Read active public category tree up to three levels
+      responses:
+        '200':
+          description: Envelope with data array of categoryId, parentCategoryId, categoryName, categorySlug, description, sortOrder, status, productCount, level and children.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statusCode: { type: integer }
+                  message: { type: string }
+                  data: { type: array, items: { type: object } }
+                  timestamp: { type: string, format: date-time }
+                  traceId: { type: string }
+        '503': { $ref: '#/components/responses/Error' }
+  /catalog/products:
+    get:
+      security: []
+      summary: List active fixed-price products from PostgreSQL
+      parameters:
+        - { name: search, in: query, schema: { type: string, maxLength: 200 } }
+        - { name: categoryId, in: query, schema: { type: string } }
+        - { name: categorySlug, in: query, schema: { type: string } }
+        - { name: conditionType, in: query, schema: { type: string } }
+        - { name: trustLevel, in: query, schema: { type: string } }
+        - { name: inStockOnly, in: query, schema: { type: boolean, default: false } }
+        - { name: minPrice, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: maxPrice, in: query, schema: { type: integer, minimum: 0 } }
+        - { name: sortBy, in: query, schema: { type: string, enum: [NEWEST, PRICE_ASC, PRICE_DESC, NAME_ASC, REPUTATION_DESC], default: NEWEST } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 100000, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 12 } }
+      responses:
+        '200':
+          description: Envelope containing data.items and pagination. Empty results are genuine empty arrays, never mock fallback.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statusCode: { type: integer }
+                  message: { type: string }
+                  timestamp: { type: string, format: date-time }
+                  traceId: { type: string }
+                  data:
+                    type: object
+                    properties:
+                      items: { type: array, items: { $ref: '#/components/schemas/CatalogProduct' } }
+                      totalItems: { type: integer }
+                      page: { type: integer }
+                      pageSize: { type: integer }
+                      totalPages: { type: integer }
+        '400': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /catalog/products/{idOrSlug}:
+    get:
+      security: []
+      summary: Read a public active product with SKU IDs, prices, images and inventory
+      parameters:
+        - { name: idOrSlug, in: path, required: true, schema: { type: string, minLength: 1, maxLength: 200 } }
+      responses:
+        '200':
+          description: Envelope containing CatalogProduct plus images and skus. Each SKU exposes skuId, productId, skuCode, variantName, attributes, price, weightGrams, status, availableQuantity, warehouseCode and warehouseName.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  statusCode: { type: integer }
+                  message: { type: string }
+                  timestamp: { type: string, format: date-time }
+                  traceId: { type: string }
+                  data:
+                    allOf:
+                      - { $ref: '#/components/schemas/CatalogProduct' }
+                      - type: object
+                        properties:
+                          images: { type: array, items: { type: object } }
+                          skus: { type: array, items: { type: object } }
+        '400': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /cart:
+    get:
+      summary: Read or create the Buyer's active cart
+      description: Requires BUYER role and CART.VIEW. The authenticated JWT subject selects the owner; clients cannot provide a cart or user ID. Expired carts are replaced; all snapshots include current prices and availability.
+      responses:
+        '200': { $ref: '#/components/responses/Cart' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /cart/items:
+    post:
+      summary: Add quantity to a SKU
+      description: Requires CART.CREATE and BUYER. Validates active product/SKU and available quantity. Never accepts a client price.
+      parameters:
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/NexusRequest' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [skuId, quantity]
+              properties:
+                skuId: { $ref: '#/components/schemas/Id' }
+                quantity: { $ref: '#/components/schemas/Quantity' }
+      responses:
+        '200': { $ref: '#/components/responses/Cart' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /cart/items/{itemId}:
+    parameters:
+      - { name: itemId, in: path, required: true, schema: { $ref: '#/components/schemas/Id' } }
+    put:
+      summary: Set absolute item quantity
+      description: Requires BUYER and CART.UPDATE. Only items in the authenticated buyer's active cart may be changed.
+      parameters:
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/NexusRequest' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [quantity]
+              properties:
+                quantity: { $ref: '#/components/schemas/Quantity' }
+      responses:
+        '200': { $ref: '#/components/responses/Cart' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    patch:
+      summary: Set absolute item quantity
+      description: Requires BUYER and CART.UPDATE. Only items in the caller's active cart may be changed.
+      parameters:
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/NexusRequest' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [quantity]
+              properties:
+                quantity: { $ref: '#/components/schemas/Quantity' }
+      responses:
+        '200': { $ref: '#/components/responses/Cart' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    delete:
+      summary: Remove a cart item idempotently
+      description: Requires BUYER and CART.REMOVE_ITEM. Foreign or missing item IDs never affect another cart. Always returns a complete snapshot.
+      parameters:
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/NexusRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Cart' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+  /cart/validate:
+    post:
+      summary: Recheck current price and availability before navigating to checkout
+      description: Requires BUYER and CHECKOUT.START. Does not reserve inventory or create an order. Inspect data.checkoutAllowed before proceeding.
+      parameters:
+        - { $ref: '#/components/parameters/Origin' }
+        - { $ref: '#/components/parameters/NexusRequest' }
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: false }
+      responses:
+        '200': { $ref: '#/components/responses/Cart' }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    Origin: { name: Origin, in: header, required: true, schema: { type: string }, description: Must match configured FRONTEND_ORIGIN. }
+    NexusRequest: { name: X-Nexus-Request, in: header, required: true, schema: { type: string, enum: ['1'] } }
+  responses:
+    Cart:
+      description: Complete authoritative snapshot after transaction commits
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [statusCode, message, data, timestamp, traceId]
+            properties:
+              statusCode: { type: integer, enum: [200] }
+              message: { type: string }
+              timestamp: { type: string, format: date-time }
+              traceId: { type: string }
+              data: { $ref: '#/components/schemas/Cart' }
+    Error:
+      description: Sanitized error. Codes include VALIDATION_ERROR, SESSION_INVALID, CART_FORBIDDEN, CART_ITEM_NOT_FOUND, SKU_NOT_FOUND, SKU_UNAVAILABLE, INSUFFICIENT_STOCK, RATE_LIMITED and SERVICE_UNAVAILABLE.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [code, message, traceId]
+            properties:
+              code: { type: string }
+              message: { type: string }
+              traceId: { type: string }
+  schemas:
+    CatalogProduct:
+      type: object
+      properties:
+        productId: { $ref: '#/components/schemas/Id' }
+        sellerId: { $ref: '#/components/schemas/Id' }
+        sellerName: { type: string }
+        sellerReputationScore: { type: integer }
+        sellerTrustLevel: { type: string }
+        categoryId: { $ref: '#/components/schemas/Id' }
+        categoryName: { type: string }
+        categorySlug: { type: string }
+        productName: { type: string }
+        slug: { type: string }
+        description: { type: string, nullable: true }
+        conditionType: { type: string }
+        status: { type: string }
+        listingType: { type: string }
+        basePrice: { type: string, description: PostgreSQL numeric serialized as string. }
+        currency: { type: string, enum: [VND] }
+        brand: { type: string, nullable: true }
+        weightGrams: { type: integer, nullable: true }
+        viewCount: { type: string }
+        soldCount: { type: string }
+        primaryImageUrl: { type: string, nullable: true }
+        primarySkuCode: { type: string, nullable: true }
+        primaryVariantName: { type: string, nullable: true }
+        availableQuantity: { type: integer }
+        warehouseName: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+    Id: { type: string, pattern: '^[1-9][0-9]{0,18}$', description: Positive PostgreSQL bigint up to 9223372036854775807, serialized as string. }
+    Quantity: { type: integer, minimum: 1, maximum: 2147483647 }
+    Money: { type: string, pattern: '^(0|[1-9][0-9]*)$', description: Whole VND without numeric precision loss. }
+    Adjustment: { type: string, nullable: true, pattern: '^(0|[1-9][0-9]*)$', description: Null means not yet determined. }
+    Cart:
+      type: object
+      required: [cartId, revision, currency, itemCount, totalQuantity, items, subtotal, tax, discount, shippingFee, totalAmount, checkoutAllowed]
+      properties:
+        cartId: { $ref: '#/components/schemas/Id' }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991, description: Monotonic UTC updated_at in microseconds. }
+        currency: { type: string, enum: [VND] }
+        itemCount: { type: integer, minimum: 0 }
+        totalQuantity: { type: integer, minimum: 0 }
+        subtotal: { $ref: '#/components/schemas/Money' }
+        tax: { $ref: '#/components/schemas/Adjustment' }
+        discount: { $ref: '#/components/schemas/Adjustment' }
+        shippingFee: { $ref: '#/components/schemas/Adjustment' }
+        totalAmount: { $ref: '#/components/schemas/Money' }
+        checkoutAllowed: { type: boolean }
+        items:
+          type: array
+          items:
+            type: object
+            required: [cartItemId, skuId, productId, name, brand, sellerName, imageUrl, variantLabel, quantity, maxQuantity, unitPrice, lineTotal, availability, unavailableReason]
+            properties:
+              cartItemId: { $ref: '#/components/schemas/Id' }
+              skuId: { $ref: '#/components/schemas/Id' }
+              productId: { $ref: '#/components/schemas/Id' }
+              name: { type: string }
+              brand: { type: string }
+              sellerName: { type: string }
+              imageUrl: { type: string, nullable: true }
+              variantLabel: { type: string }
+              quantity: { $ref: '#/components/schemas/Quantity' }
+              maxQuantity: { type: integer, minimum: 0 }
+              unitPrice: { $ref: '#/components/schemas/Money' }
+              lineTotal: { $ref: '#/components/schemas/Money' }
+              availability: { type: string, enum: [AVAILABLE, OUT_OF_STOCK, UNAVAILABLE] }
+              unavailableReason: { type: string, nullable: true }

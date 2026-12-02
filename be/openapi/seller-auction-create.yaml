@@ -1,0 +1,103 @@
+openapi: 3.0.3
+info:
+  title: Nexus Seller Auction Create
+  version: 1.0.0
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /seller/auctions/create-options:
+    get:
+      summary: Paginated eligible products and SKUs with current auction policy
+      description: >-
+        Requires SELLER and AUCTION.CREATE. Returns owned ACTIVE non-deleted products,
+        ACTIVE SKUs with available inventory, and excludes products in ACTIVE/SCHEDULED
+        auctions. Rejects disabled features, insufficient reputation or a full active-auction quota.
+        The payload contains UUID identifiers only, serverTime (UTC), page, totalPages,
+        and policy with minMinutes, maxHours, minIncrement, minReputation and maxAuctions.
+        Policy and eligibility are rechecked in the creation transaction.
+      parameters:
+        - { name: page, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 12 } }
+        - { name: q, in: query, schema: { type: string, maxLength: 120 } }
+      responses:
+        '200': { description: 'Envelope data: items [{productId,productName,skus:[{skuId,skuCode,label,price,availableQuantity}]}], page, totalPages, serverTime, policy.' }
+        '401': { description: Session invalid or expired }
+        '403': { description: Role/permission denied, seller unavailable, reputation too low or feature disabled }
+        '409': { description: Active/scheduled quota reached }
+        '429': { description: Rate limited }
+        '503': { description: Configuration or dependency unavailable }
+  /seller/auctions:
+    post:
+      summary: Create a draft or scheduled auction from an owned product/SKU
+      description: >-
+        Requires SELLER and AUCTION.CREATE. The /auctions POST alias has the same contract.
+        Product and SKU UUIDs are mapped to internal bigint keys server-side. The sku_id
+        field is optional for legacy clients only when exactly one ACTIVE SKU exists;
+        multi-SKU products require an explicit selection. ACTIVE creation is rejected:
+        a scheduled auction is started by the existing server worker. Drafts remain drafts.
+        The configured seller quota, reputation, feature flags, bid increment and duration
+        are enforced using DB time. Start must be in the future. An existing ACTIVE or
+        SCHEDULED auction for the product blocks creation. Available stock must be >=1;
+        creation checks stock but does not reserve or deduct it. A seller advisory lock
+        serializes the quota check and a product row lock serializes duplicate checks.
+        Auction, history, audit and AuctionCreated/AuctionScheduled outbox records commit
+        atomically. No schema change is required. Existing list/detail/update/cancel
+        response contracts are preserved.
+      parameters:
+        - { name: Origin, in: header, required: true, schema: { type: string } }
+        - { name: X-Nexus-Request, in: header, required: true, schema: { type: string, enum: ['1'] } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [product_id, starting_price, bid_increment, start_at, end_at]
+              properties:
+                product_id: { type: string, format: uuid }
+                sku_id: { type: string, format: uuid }
+                starting_price: { type: string, pattern: '^[1-9][0-9]{0,11}$' }
+                bid_increment: { type: string, pattern: '^[1-9][0-9]{0,11}$' }
+                reserve_price: { type: string, nullable: true, pattern: '^[1-9][0-9]{0,11}$', description: 'If supplied, must be >= starting_price.' }
+                start_at: { type: string, format: date-time }
+                end_at: { type: string, format: date-time }
+                status: { type: string, enum: [DRAFT, SCHEDULED], default: DRAFT }
+      responses:
+        '201':
+          description: Standard envelope containing the existing eight-field auction card
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [statusCode, message, data, timestamp, traceId]
+                properties:
+                  statusCode: { type: integer, enum: [201] }
+                  message: { type: string }
+                  timestamp: { type: string, format: date-time }
+                  traceId: { type: string }
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [auction_id, auction_code, product_name, starting_price, current_price, start_at, end_at, status]
+                    properties:
+                      auction_id: { type: string, format: uuid }
+                      auction_code: { type: string }
+                      product_name: { type: string }
+                      starting_price: { type: string }
+                      current_price: { type: string }
+                      start_at: { type: string, format: date-time }
+                      end_at: { type: string, format: date-time }
+                      status: { type: string, enum: [DRAFT, SCHEDULED] }
+        '400': { description: 'VALIDATION_ERROR (errors [{field,message}]), AUCTION_START_INVALID, AUCTION_DURATION_INVALID, AUCTION_INCREMENT_INVALID, AUCTION_RESERVE_INVALID or AUCTION_SKU_REQUIRED.' }
+        '401': { description: Session invalid or expired }
+        '403': { description: 'AUCTION_FORBIDDEN, SELLER_UNAVAILABLE, AUCTION_DISABLED or SELLER_REPUTATION_LOW.' }
+        '404': { description: Product/SKU unavailable or not owned by seller }
+        '409': { description: 'SELLER_AUCTION_LIMIT, PRODUCT_UNAVAILABLE, PRODUCT_AUCTION_EXISTS or AUCTION_OUT_OF_STOCK.' }
+        '429': { description: Rate limited }
+        '503': { description: Sanitized dependency failure or AUCTION_POLICY_UNAVAILABLE }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }

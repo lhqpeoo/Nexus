@@ -1,0 +1,198 @@
+openapi: 3.1.0
+info:
+  title: NEXUS Product Trust API
+  version: 1.0.0
+servers:
+  - url: /api/v1
+paths:
+  /products/{productId}/reviews:
+    get:
+      summary: List public product reviews and their rating summary
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: pageSize
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        '200':
+          description: Public review summary and page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReviewSummaryEnvelope'
+    post:
+      summary: Create a review after a completed purchase
+      description: Requires the Buyer role and PRODUCT.REVIEW.CREATE permission. The completed order is checked by Checkout.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [orderId, rating]
+              properties:
+                orderId: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                reviewText: { type: string, maxLength: 2000 }
+      responses:
+        '201':
+          description: Review created
+        '403':
+          description: Buyer has no completed order containing this product
+        '409':
+          description: This order/product pair already has a review
+  /products/{productId}/verifications:
+    get:
+      summary: List public product verification records
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      responses:
+        '200':
+          description: Product verification records
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ProductVerification'
+  /support/products/{productId}/verifications:
+    post:
+      summary: Create a product verification record
+      description: Requires ADMIN, SUPPORT or SUPPORT_STAFF role and PRODUCT.VERIFICATION.MANAGE permission. Document URL must be HTTPS.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerificationInput'
+      responses:
+        '201':
+          description: Verification created
+        '403':
+          description: Role or permission denied
+  /support/products/{productId}/verifications/{verificationId}:
+    put:
+      summary: Update a product verification record
+      description: Requires ADMIN, SUPPORT or SUPPORT_STAFF role and PRODUCT.VERIFICATION.MANAGE permission.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ProductId'
+        - in: path
+          name: verificationId
+          required: true
+          schema: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerificationInput'
+      responses:
+        '200':
+          description: Verification updated
+        '404':
+          description: Verification record not found
+  /buyer/auctions:
+    get:
+      summary: List visible auctions
+      description: Discovery returns scheduled and active auctions newest first. Optional productId filters results to a single product. Requires AUCTION.LIST.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: productId
+          schema:
+            type: string
+            pattern: '^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[1-9][0-9]{0,18})$'
+      responses:
+        '200':
+          description: Auction list; each item includes product_id
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          required: [auction_id, product_id]
+                          properties:
+                            auction_id: { type: string }
+                            product_id: { type: string }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    ProductId:
+      in: path
+      name: productId
+      required: true
+      schema:
+        type: string
+        description: Product UUID or numeric database identifier
+  schemas:
+    ProductReview:
+      type: object
+      required: [reviewId, reviewerName, rating, createdAt]
+      properties:
+        reviewId: { type: string }
+        reviewerName: { type: string, description: Masked reviewer name }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        reviewText: { type: [string, 'null'], maxLength: 2000 }
+        createdAt: { type: string, format: date-time }
+    ReviewSummaryEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          required: [items, totalItems, averageRating, page, pageSize, totalPages]
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/ProductReview' }
+            totalItems: { type: integer }
+            averageRating: { type: number, minimum: 0, maximum: 5 }
+            page: { type: integer }
+            pageSize: { type: integer }
+            totalPages: { type: integer }
+    VerificationInput:
+      type: object
+      additionalProperties: false
+      required: [issuingOrganization, certificateNumber, result, inspectedAt, documentUrl]
+      properties:
+        issuingOrganization: { type: string, minLength: 1, maxLength: 200 }
+        certificateNumber: { type: string, minLength: 1, maxLength: 120 }
+        result: { type: string, enum: [AUTHENTIC, NOT_AUTHENTIC, INCONCLUSIVE] }
+        inspectedAt: { type: string, format: date-time }
+        documentUrl: { type: string, format: uri, pattern: '^https://' }
+    ProductVerification:
+      allOf:
+        - $ref: '#/components/schemas/VerificationInput'
+        - type: object
+          required: [verificationId, createdAt, updatedAt]
+          properties:
+            verificationId: { type: string }
+            createdAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }

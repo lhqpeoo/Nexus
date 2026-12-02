@@ -1,0 +1,272 @@
+openapi: 3.0.3
+info:
+  title: Nexus Buyer Own Profile API
+  version: 1.0.0
+  description: >-
+    Profile edits and password changes are for authenticated BUYER accounts. The server derives the account from the
+    access token and rechecks live session, role and permissions. Email, username,
+    account phone and identity number are read-only. No client-selected user ID.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /profile:
+    get:
+      operationId: getOwnBuyerProfile
+      summary: Read own profile (PROFILE.VIEW)
+      responses:
+        '200':
+          description: Profile without password or token hashes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProfileEnvelope'
+        '401': { $ref: '#/components/responses/Failure' }
+        '403': { $ref: '#/components/responses/Failure' }
+        '429': { $ref: '#/components/responses/Failure' }
+        '503': { $ref: '#/components/responses/Failure' }
+    patch:
+      operationId: updateOwnBuyerProfile
+      summary: Update own profile and default address (PROFILE.UPDATE)
+      description: >-
+        All editable fields are required; extra properties are rejected.
+        Audit PROFILE.UPDATE and outbox UserUpdated commit with the update.
+        Blank ward, district and province are accepted for existing unstructured addresses.
+        These fields are stored separately when supplied.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/RequestHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileUpdate'
+      responses:
+        '200':
+          description: Persisted profile
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProfileEnvelope' }
+        '400': { $ref: '#/components/responses/Failure' }
+        '401': { $ref: '#/components/responses/Failure' }
+        '403': { $ref: '#/components/responses/Failure' }
+        '429': { $ref: '#/components/responses/Failure' }
+        '503': { $ref: '#/components/responses/Failure' }
+  /profile/ratings:
+    post:
+      operationId: submitOrderRating
+      summary: Review a delivered order
+      description: Supports up to 3 optional JPG or PNG photos, 5 MiB each.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/RequestHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RatingInput' }
+          multipart/form-data:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/RatingInput'
+                - type: object
+                  properties:
+                    photos:
+                      type: array
+                      maxItems: 3
+                      items: { type: string, format: binary }
+      responses:
+        '201':
+          description: Persisted rating and its photo IDs
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          ratingScore: { type: integer }
+                          ratingComment: { type: string, nullable: true }
+                          ratedAt: { type: string, format: date-time }
+                          ratingImageIds:
+                            type: array
+                            items: { type: string, format: uuid }
+        '400': { $ref: '#/components/responses/Failure' }
+        '401': { $ref: '#/components/responses/Failure' }
+        '404': { $ref: '#/components/responses/Failure' }
+        '409': { $ref: '#/components/responses/Failure' }
+        '413': { $ref: '#/components/responses/Failure' }
+  /profile/ratings/images/{imageId}:
+    get:
+      operationId: getOrderRatingPhoto
+      summary: Read a review photo as its author or recipient
+      parameters:
+        - name: imageId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Image bytes
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+            image/webp:
+              schema: { type: string, format: binary }
+        '401': { $ref: '#/components/responses/Failure' }
+        '404': { $ref: '#/components/responses/Failure' }
+  /profile/change-password:
+    post:
+      operationId: changeOwnBuyerPassword
+      summary: Change password and revoke all sessions (PROFILE.CHANGE_PASSWORD)
+      description: >-
+        Verifies the current password and PASSWORD_POLICY=STANDARD. New passwords
+        require at least 8 characters, uppercase, lowercase and a digit, at most
+        72 UTF-8 bytes, and must differ from the existing password. Clears the
+        HttpOnly refresh cookie and revokes all sessions, refresh tokens and
+        outstanding reset/verification tokens. Writes audit and UserPasswordChanged
+        outbox atomically. Clients must clear their bearer and log in again.
+        Limit 10 attempts per IP per 15 minutes; profile routes share 60 requests
+        per IP per 15 minutes, with a separate limit for photo reads.
+        Failed requests never return password/hash values.
+      parameters:
+        - $ref: '#/components/parameters/Origin'
+        - $ref: '#/components/parameters/RequestHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [currentPassword, newPassword, confirmPassword]
+              properties:
+                currentPassword: { type: string, minLength: 1, maxLength: 72, format: password }
+                newPassword: { type: string, minLength: 8, maxLength: 72, format: password }
+                confirmPassword: { type: string, minLength: 1, maxLength: 72, format: password }
+      responses:
+        '200':
+          description: Password changed; login required
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data: { type: object, nullable: true }
+        '400': { $ref: '#/components/responses/Failure' }
+        '401': { $ref: '#/components/responses/Failure' }
+        '403': { $ref: '#/components/responses/Failure' }
+        '429': { $ref: '#/components/responses/Failure' }
+        '503': { $ref: '#/components/responses/Failure' }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    Origin:
+      name: Origin
+      in: header
+      required: true
+      schema: { type: string }
+      description: Must equal the configured frontend origin.
+    RequestHeader:
+      name: X-Nexus-Request
+      in: header
+      required: true
+      schema: { type: string, enum: ['1'] }
+  schemas:
+    RatingInput:
+      type: object
+      required: [orderId, score]
+      properties:
+        orderId: { type: string, maxLength: 100 }
+        score: { type: integer, minimum: 1, maximum: 5 }
+        comment: { type: string, maxLength: 1000 }
+    Envelope:
+      type: object
+      required: [statusCode, message, data, timestamp, traceId]
+      properties:
+        statusCode: { type: integer }
+        message: { type: string }
+        data: { nullable: true }
+        timestamp: { type: string, format: date-time }
+        traceId: { type: string }
+    Address:
+      type: object
+      additionalProperties: false
+      required: [recipientName, phone, addressLine, ward, district, province]
+      properties:
+        recipientName: { type: string, minLength: 1, maxLength: 200 }
+        phone: { type: string, pattern: '^\+?[0-9]{8,15}$' }
+        addressLine: { type: string, minLength: 1, maxLength: 255 }
+        ward: { type: string, maxLength: 100 }
+        district: { type: string, maxLength: 100 }
+        province: { type: string, maxLength: 100 }
+    ProfileUpdate:
+      type: object
+      additionalProperties: false
+      required: [fullName, gender, dateOfBirth, address]
+      properties:
+        fullName: { type: string, minLength: 2, maxLength: 100 }
+        gender: { type: string, enum: [MALE, FEMALE, OTHER, UNSPECIFIED] }
+        dateOfBirth: { type: string, format: date, description: 'Past date, no earlier than 1900-01-01.' }
+        address: { $ref: '#/components/schemas/Address' }
+    Profile:
+      type: object
+      required: [userId, username, fullName, email, phone, identityNumber, gender, dateOfBirth, address]
+      properties:
+        userId: { type: string, pattern: '^[0-9]+$' }
+        username: { type: string }
+        fullName: { type: string }
+        email: { type: string, format: email, readOnly: true }
+        phone: { type: string, readOnly: true }
+        identityNumber: { type: string, readOnly: true }
+        gender: { type: string, enum: [MALE, FEMALE, OTHER, UNSPECIFIED] }
+        dateOfBirth: { type: string, format: date, nullable: true }
+        address:
+          allOf: [{ $ref: '#/components/schemas/Address' }]
+          nullable: true
+    ProfileEnvelope:
+      allOf:
+        - $ref: '#/components/schemas/Envelope'
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/Profile' }
+    Failure:
+      type: object
+      required: [code, message, traceId]
+      properties:
+        statusCode: { type: integer }
+        code:
+          type: string
+          description: SESSION_INVALID, PERMISSION_DENIED, VALIDATION_ERROR, CURRENT_PASSWORD_INVALID, PASSWORD_REUSED, PASSWORD_POLICY_UNAVAILABLE, RATE_LIMITED, ORIGIN_DENIED or SERVICE_UNAVAILABLE.
+        message: { type: string }
+        data: { nullable: true }
+        traceId: { type: string }
+        timestamp: { type: string, format: date-time }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field: { type: string }
+              message: { type: string }
+  responses:
+    Failure:
+      description: >-
+        Sanitized failure. Profile route errors include the response envelope;
+        upstream CSRF, body-parser, not-found and unexpected-error responses retain
+        the existing application's code/message/traceId contract for compatibility.
+        DTO validation errors include field errors. No secrets or SQL diagnostics.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Failure' }

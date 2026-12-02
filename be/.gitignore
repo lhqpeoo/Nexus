@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.cache/
+coverage/
+.env*
+!.env.example
+*.log
+/uploads/
+AGENT_BACKEND.md
+AGENT_CORE.md

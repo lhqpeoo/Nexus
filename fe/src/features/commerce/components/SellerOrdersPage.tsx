@@ -1,0 +1,34 @@
+import { AdminRowAction } from '../../../components/shared/AdminRowAction';
+import { Pagination } from '../../../components/ui/Pagination';
+import { AdminWorkspaceHeader } from '../../../components/shared/AdminWorkspaceHeader';
+import { useSellerOrders } from '../hooks/use-seller-orders';
+import { SellerOrderDetail } from './SellerOrderDetail';
+import { SellerOrderCancelDialog } from './SellerOrderCancelDialog';
+import { orderDate, orderLabels, paymentLabels, shipmentLabels } from '../types/seller-order-types';
+import { formatVnd } from '../../../utils/currency';
+export interface SellerOrdersPageProps { initialOrderId?:string; onClearTarget:()=>void; onOpenShipping:(tracking:string)=>void }
+const inputClass='min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-emerald-600';
+export function SellerOrdersPage({initialOrderId,onClearTarget,onOpenShipping}:SellerOrdersPageProps) {
+  const state=useSellerOrders(initialOrderId);
+  const back=()=>{state.setSelectedId('');onClearTarget();};
+  const error=state.selectedId?state.detailError:state.listError;
+  return <div className="space-y-6 text-slate-800">
+    {state.success&&<p role="status" className="rounded-xl border border-emerald-100 bg-emerald-50 p-4 text-sm text-emerald-800">{state.success}</p>}
+    {error&&<div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700"><p>{error}</p><button onClick={state.refresh} className="font-semibold underline">Thử lại</button></div>}
+    {state.selectedId ? <>{state.detailLoading?<p role="status" className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">Đang tải chi tiết đơn hàng...</p>:state.detail?<SellerOrderDetail order={state.detail} busy={state.busy} onBack={back} onCommand={state.requestCommand} onShipping={onOpenShipping}/>:<button onClick={back} className="rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm">← Danh sách đơn hàng</button>}</> : <>
+      <AdminWorkspaceHeader section="Vận hành bán hàng" title="Quản lý đơn hàng" description="Theo dõi đơn mua hàng và đơn đấu giá thuộc gian hàng của bạn." />
+      <section aria-label="Bộ lọc đơn hàng" className="grid gap-4 rounded-2xl border border-slate-200 bg-white p-5 sm:grid-cols-2 xl:grid-cols-5">
+        <label className="space-y-2 text-xs font-medium text-slate-500">Tìm mã đơn<input type="search" value={state.filters.q} maxLength={100} onChange={event=>state.setFilter('q',event.target.value)} className={inputClass} placeholder="Nhập mã đơn..."/></label>
+        <label className="space-y-2 text-xs font-medium text-slate-500">Trạng thái đơn<select value={state.filters.status} onChange={event=>state.setFilter('status',event.target.value)} className={inputClass}><option value="">Tất cả</option>{Object.entries(orderLabels).filter(([value])=>!['REFUND_PENDING','REFUNDED'].includes(value)).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+        <label className="space-y-2 text-xs font-medium text-slate-500">Thanh toán<select value={state.filters.paymentStatus} onChange={event=>state.setFilter('paymentStatus',event.target.value)} className={inputClass}><option value="">Tất cả</option>{Object.entries(paymentLabels).filter(([value])=>!['UNKNOWN','REFUNDED'].includes(value)).map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
+        <label className="space-y-2 text-xs font-medium text-slate-500">Từ ngày<input type="date" value={state.filters.from} onChange={event=>state.setFilter('from',event.target.value)} className={inputClass}/></label>
+        <label className="space-y-2 text-xs font-medium text-slate-500">Đến ngày<input type="date" value={state.filters.to} onChange={event=>state.setFilter('to',event.target.value)} className={inputClass}/></label>
+      </section>
+      <section aria-label="Danh sách đơn hàng" aria-busy={state.loading} className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+        {state.loading?<p role="status" className="p-12 text-center text-sm text-slate-500">Đang tải đơn hàng...</p>:state.listError?<p className="p-12 text-center text-sm text-slate-500">Chưa tải được danh sách đơn hàng.</p>:!state.list?.items.length?<div className="p-12 text-center"><h2 className="font-semibold">No Data</h2><p className="mt-2 text-sm text-slate-500">Không có đơn hàng phù hợp với bộ lọc hiện tại.</p></div>:<div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead className="bg-slate-50 text-xs text-slate-500"><tr>{['Mã đơn / Ngày tạo','Người nhận','Tổng tiền','Thanh toán','Trạng thái đơn','Vận chuyển','Thao tác'].map(label=><th key={label} className="whitespace-nowrap p-4 font-medium">{label}</th>)}</tr></thead><tbody>{state.list.items.map(order=><tr key={order.orderId} className="border-t border-slate-100 hover:bg-slate-50/70"><td className="p-4"><button onClick={()=>state.setSelectedId(order.orderId)} className="text-left font-semibold text-emerald-700">{order.orderCode}</button><p className="mt-1 whitespace-nowrap text-xs text-slate-400">{orderDate(order.createdAt)}</p></td><td className="p-4">{order.recipientName||'—'}</td><td className="whitespace-nowrap p-4 font-medium">{formatVnd(order.totalAmount)}</td><td className="p-4"><span>{paymentLabels[order.paymentStatus]??order.paymentStatus}</span><p className="mt-1 text-xs text-slate-400">{order.paymentMethod}</p></td><td className="p-4"><span className={`inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-medium ${order.status==='CANCELLED'?'bg-red-50 text-red-700':order.status==='COMPLETED'?'bg-emerald-50 text-emerald-700':'bg-slate-100 text-slate-600'}`}>{orderLabels[order.status]??order.status}</span></td><td className="p-4 text-xs text-slate-500">{order.shipment?shipmentLabels[order.shipment.status]??order.shipment.status:'Chưa có vận đơn'}</td><td className="p-4"><AdminRowAction action="view" label={"Xem đơn " + order.orderCode} onClick={()=>state.setSelectedId(order.orderId)}/></td></tr>)}</tbody></table></div>}
+        {!state.loading && !state.listError && state.list && <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 bg-slate-50/60 px-5 py-3.5 text-xs text-slate-500"><p>{state.list.totalItems} đơn hàng</p><Pagination page={state.list.page} totalPages={state.list.totalPages} onPageChange={state.setPage} /></footer>}
+      </section>
+    </>}
+    {state.command&&state.detail&&<SellerOrderCancelDialog kind={state.command} orderCode={state.detail.orderCode} busy={state.busy} uncertain={state.uncertain} error={state.actionError} onClose={state.closeCommand} onConfirm={note=>{void state.confirm(note);}}/>}
+  </div>;
+}

@@ -1,0 +1,82 @@
+import type { Pool, PoolClient } from 'pg';
+import { randomUUID } from 'node:crypto';
+import type { SellerOrderDetail, SellerOrderQuery, SellerOrderState, SellerOrderStore, SellerOrderSummary } from './seller-order-types.js';
+
+const paymentJoin = `LEFT JOIN LATERAL (SELECT p.status,p.payment_method FROM payments p WHERE p.order_id=o.order_id
+  ORDER BY (p.status='SUCCEEDED') DESC,p.payment_id DESC LIMIT 1) pay ON true`;
+const shipmentJoin = `LEFT JOIN LATERAL (SELECT jsonb_build_object('shipmentId',s.uuid::text,'trackingNumber',s.tracking_number,
+  'carrierCode',s.carrier_code,'status',s.status,'updatedAt',to_char(s.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) AS data
+  FROM shipments s WHERE s.order_id=o.order_id ORDER BY (s.status<>'CANCELLED') DESC,s.shipment_id DESC LIMIT 1) shipping ON true`;
+const summaryColumns = `o.uuid::text AS "orderId",o.order_code AS "orderCode",o.source_type AS "sourceType",o.status,
+  to_char(o.created_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt",COALESCE(pay.status,'UNKNOWN') AS "paymentStatus",
+  pay.payment_method AS "paymentMethod",o.subtotal::text,o.discount_amount::text AS "discountAmount",o.tax_amount::text AS "taxAmount",
+  o.shipping_fee::text AS "shippingFee",o.total_amount::text AS "totalAmount",o.shipping_recipient AS "recipientName",
+  md5(o.status||':'||o.updated_at::text) AS version,shipping.data AS shipment`;
+
+export class PgSellerOrderStore implements SellerOrderStore {
+  constructor(private pool: Pool) {}
+  async transaction<T>(work: (db: PoolClient) => Promise<T>) {
+    const db = await this.pool.connect();
+    try {
+      await db.query('BEGIN'); await db.query("SET LOCAL TIME ZONE 'UTC'");
+      await db.query("SET LOCAL lock_timeout='5s'"); await db.query("SET LOCAL statement_timeout='15s'");
+      const result = await work(db); await db.query('COMMIT'); return result;
+    } catch (error) { await db.query('ROLLBACK').catch(() => undefined); throw error; } finally { db.release(); }
+  }
+  async list(sellerId: string, query: SellerOrderQuery) {
+    const values: unknown[] = [sellerId], where = ['o.seller_id=$1::bigint'];
+    const add = (expression: string, value: unknown) => { values.push(value); where.push(expression.replace('?', `$${values.length}`)); };
+    if (query.q) add("o.order_code ILIKE ? ESCAPE '\\'", `%${query.q.replace(/[\\%_]/g, '\\$&')}%`);
+    if (query.status) add('o.status=?',query.status);
+    if (query.paymentStatus) add('pay.status=?',query.paymentStatus);
+    if (query.from) add('o.created_at>=?::date',query.from);
+    if (query.to) add("o.created_at<?::date + INTERVAL '1 day'",query.to);
+    const filter = where.join(' AND ');
+    const count = await this.pool.query<{ count: number }>(`SELECT count(*)::int AS count FROM orders o ${paymentJoin} WHERE ${filter}`,values);
+    const totalItems = count.rows[0]!.count, totalPages = Math.max(1,Math.ceil(totalItems/query.pageSize));
+    const page = Math.min(query.page,totalPages);
+    const result = await this.pool.query<SellerOrderSummary>(`SELECT ${summaryColumns} FROM orders o ${paymentJoin} ${shipmentJoin}
+      WHERE ${filter} ORDER BY o.created_at DESC,o.order_id DESC LIMIT $${values.length+1} OFFSET $${values.length+2}`,[...values,query.pageSize,(page-1)*query.pageSize]);
+    return { items: result.rows, totalItems, totalPages, page, pageSize: query.pageSize };
+  }
+  async detail(sellerId: string, id: string): Promise<SellerOrderDetail | null> {
+    const result = await this.pool.query<SellerOrderDetail & { address: unknown }>(`SELECT ${summaryColumns},o.shipping_phone AS "recipientPhone",
+      o.shipping_address_snapshot AS address,o.cancel_reason AS "cancelReason",to_char(o.cancelled_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "cancelledAt",
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('orderItemId',i.uuid::text,'productName',i.product_name_snapshot,'skuCode',i.sku_code_snapshot,
+        'quantity',i.quantity,'unitPrice',i.unit_price::text,'lineSubtotal',i.line_subtotal::text) ORDER BY i.order_item_id) FROM order_items i WHERE i.order_id=o.order_id),'[]'::jsonb) AS items,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('oldStatus',h.old_status,'newStatus',h.new_status,'note',h.note,
+        'createdAt',to_char(h.created_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) ORDER BY h.created_at,h.history_id) FROM order_status_history h WHERE h.order_id=o.order_id),'[]'::jsonb) AS history,
+      COALESCE((SELECT jsonb_agg(jsonb_build_object('shipmentId',s.uuid::text,'trackingNumber',s.tracking_number,'carrierCode',s.carrier_code,
+        'status',s.status,'updatedAt',to_char(s.updated_at,'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) ORDER BY s.shipment_id DESC) FROM shipments s WHERE s.order_id=o.order_id),'[]'::jsonb) AS shipments
+      FROM orders o ${paymentJoin} ${shipmentJoin} WHERE o.seller_id=$1::bigint AND o.uuid=$2::uuid`,[sellerId,id]);
+    const row = result.rows[0]; if (!row) return null;
+    let snapshot: unknown = row.address;
+    if (typeof snapshot === 'string') { try { snapshot = JSON.parse(snapshot); } catch { snapshot = null; } }
+    const source = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot as Record<string, unknown> : null;
+    const address = source ? Object.fromEntries(['addressLine','ward','district','province','postalCode','country']
+      .filter(key=>typeof source[key]==='string').map(key=>[key,source[key]])) : null;
+    return { ...row,address };
+  }
+  async state(sellerId: string, id: string, db?: PoolClient) {
+    const result = await (db ?? this.pool).query<SellerOrderState>(`SELECT o.order_id::text AS id,o.uuid::text AS "orderId",o.status,
+      pay.payment_method AS method,md5(o.status||':'||o.updated_at::text) AS version,
+      EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.order_id AND p.status='SUCCEEDED') AS "hasPaid",
+      EXISTS(SELECT 1 FROM shipments s WHERE s.order_id=o.order_id AND s.status<>'CANCELLED') AS "hasShipment",
+      EXISTS(SELECT 1 FROM inventory_reservations r WHERE r.reference_type='ORDER' AND r.reference_id=o.order_id AND r.status='COMMITTED') AS "hasCommitted",
+      (EXISTS(SELECT 1 FROM order_items WHERE order_id=o.order_id) AND NOT EXISTS (
+        SELECT 1 FROM (SELECT sku_id,sum(quantity) AS qty FROM order_items WHERE order_id=o.order_id GROUP BY sku_id) expected
+        FULL JOIN (SELECT sku_id,sum(quantity) AS qty FROM inventory_reservations WHERE reference_type='ORDER' AND reference_id=o.order_id AND status='CONFIRMED' GROUP BY sku_id) held USING(sku_id)
+        WHERE expected.qty IS DISTINCT FROM held.qty)) AS "completeHold"
+      FROM orders o ${paymentJoin} WHERE o.seller_id=$1::bigint AND o.uuid=$2::uuid ${db ? 'FOR UPDATE OF o' : ''}`,[sellerId,id]);
+    return result.rows[0] ?? null;
+  }
+  async cancel(db: PoolClient, order: SellerOrderState, sellerId: string, reason: string, traceId: string) {
+    await db.query(`UPDATE orders SET status='CANCELLED',cancelled_at=CURRENT_TIMESTAMP,cancel_reason=$2,updated_at=CURRENT_TIMESTAMP WHERE order_id=$1::bigint`,[order.id,reason]);
+    await db.query("UPDATE payments SET status='CANCELLED',updated_at=CURRENT_TIMESTAMP WHERE order_id=$1::bigint AND status='PENDING'",[order.id]);
+    await db.query(`INSERT INTO order_status_history(order_id,old_status,new_status,changed_by,note) VALUES($1::bigint,$2,'CANCELLED',$3::bigint,$4)`,[order.id,order.status,sellerId,reason]);
+    const eventId = randomUUID(), payload = JSON.stringify({ orderId: order.orderId,status: 'CANCELLED',reason,traceId });
+    await db.query(`INSERT INTO audit_logs(actor_user_id,action,entity_type,entity_id,old_values,new_values) VALUES($1::bigint,'ORDER.CANCEL','ORDER',$2,$3,$4)`,[sellerId,order.orderId,JSON.stringify({status:order.status}),payload]);
+    await db.query(`INSERT INTO event_logs(event_id,event_type,aggregate_type,aggregate_id,message,payload,occurred_at) VALUES($1,'OrderCancelled','ORDER',$2,$3,$4,CURRENT_TIMESTAMP)`,[eventId,order.orderId,reason,payload]);
+    await db.query(`INSERT INTO integration_outbox(event_id,event_type,aggregate_type,aggregate_id,payload) VALUES($1::uuid,'OrderCancelled','ORDER',$2,$3)`,[eventId,order.orderId,payload]);
+  }
+}

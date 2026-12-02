@@ -1,0 +1,24 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+.cache/
+coverage/
+uploads/
+
+# Environment files
+.env*
+!.env.example
+!**/.env.example
+
+# Logs & OS metadata
+*.log
+.DS_Store
+Thumbs.db
+
+# Agent instruction files
+AGENTS.md
+AGENT_CORE.md
+AGENT_BACKEND.md
+AGENT_FRONTEND.md
+*agent*.md
+*rule*.md

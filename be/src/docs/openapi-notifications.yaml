@@ -1,0 +1,45 @@
+openapi: 3.0.3
+info:
+  title: NEXUS Notifications API
+  version: 1.0.0
+  description: Private notifications scoped to the authenticated JWT subject.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /notifications:
+    get:
+      summary: List the current user's notifications, newest first
+      description: The user ID is taken only from the authenticated token. The request cannot select another user.
+      responses:
+        '200':
+          description: Envelope containing notificationId, title, content, notificationType, readAt, and createdAt.
+        '401': { description: Missing or invalid access token }
+        '429': { description: Rate limit exceeded }
+        '503': { description: Database unavailable }
+  /notifications/{id}/read:
+    patch:
+      summary: Mark one owned notification as read
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+      responses:
+        '200': { description: Updated notification envelope }
+        '400': { description: Invalid notification ID }
+        '404': { description: Notification does not exist for the authenticated user }
+        '401': { description: Missing or invalid access token }
+  /notifications/read-all:
+    patch:
+      summary: Mark all current user's unread notifications as read
+      responses:
+        '200': { description: Envelope containing updatedCount }
+        '401': { description: Missing or invalid access token }
+        '429': { description: Rate limit exceeded }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer

@@ -1,0 +1,772 @@
+openapi: 3.1.0
+info:
+  title: Nexus – Admin Shipping & Logistics API
+  description: >
+    Admin-facing shipping orchestration endpoints (SRS §3.6.2 Shipping & Logistics).
+    Requires ADMIN or SUPPORT role and Bearer JWT authentication.
+    All IDs are UUIDs. Mutations emit Audit Logs and Event Logs.
+  version: "1.0"
+  contact:
+    name: Nexus Engineering
+
+servers:
+  - url: http://localhost:3001/api/v1
+    description: Development server
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Admin / Shipping
+    description: >
+      Shipping & Logistics management for Admin role (SRS §3.6.2).
+      RBAC permissions: SHIPPING.VIEW_SHIPMENT, SHIPPING.QUOTE,
+      SHIPPING.CREATE_SHIPMENT, SHIPPING.UPDATE_STATUS, SHIPPING.MANUAL_OVERRIDE.
+
+paths:
+  /admin/shipping/stats:
+    get:
+      tags: [Admin / Shipping]
+      summary: Get real-time shipping KPI statistics
+      operationId: getAdminShippingStats
+      description: >
+        Returns real-time KPI summary for the Admin Shipping Dashboard:
+        active shipments, delivered count, issues count, success rate,
+        and per-carrier performance metrics.
+      responses:
+        "200":
+          description: Shipping statistics
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminShippingStats"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/shipping/shipments:
+    get:
+      tags: [Admin / Shipping]
+      summary: List all shipments (paginated, filterable)
+      operationId: listAdminShipments
+      description: >
+        Returns a paginated list of all shipments across all sellers.
+        Supports filtering by search term, carrier code, and shipment status.
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+            maxLength: 150
+          description: Search by tracking number, shipment code, order code, sender or recipient name.
+        - name: carrier
+          in: query
+          schema:
+            type: string
+            enum: [GHN, GHTK, VTP, VNPOST]
+          description: Filter by carrier code.
+        - name: status
+          in: query
+          schema:
+            type: string
+            description: "Supported: Đang giao, Đang vận chuyển, Thất bại, Đã hoàn về kho, Đã giao thành công, or raw status values."
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: pageSize
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+      responses:
+        "200":
+          description: Paginated list of shipments
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminShipmentListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+    post:
+      tags: [Admin / Shipping]
+      summary: Create a new shipment for an eligible order
+      operationId: createAdminShipment
+      description: >
+        (SRS §3.6.2 – Shipment Creation) Creates a shipment for a paid order that
+        has no active shipment. Records Audit Log (SHIPPING.CREATE_SHIPMENT) and
+        Event Log (ShipmentCreated).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAdminShipmentRequest"
+      responses:
+        "201":
+          description: Shipment created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminShipmentItem"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: Shipment already exists for this order
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/shipping/shipments/{shipmentUuid}:
+    get:
+      tags: [Admin / Shipping]
+      summary: Get shipment detail including tracking history
+      operationId: getAdminShipmentDetail
+      parameters:
+        - name: shipmentUuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: UUID of the shipment (or shipment_code / tracking_number accepted too).
+      responses:
+        "200":
+          description: Shipment detail with status history timeline
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminShipmentItem"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/shipping/shipments/{shipmentUuid}/status:
+    patch:
+      tags: [Admin / Shipping]
+      summary: Update shipment status (standard lifecycle)
+      operationId: updateAdminShipmentStatus
+      description: >
+        (SRS §3.6.2 – Shipment Status Update Handling) Updates shipment status
+        following valid lifecycle transitions. Records Audit Log and Event Log.
+      parameters:
+        - name: shipmentUuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UpdateAdminShipmentStatusRequest"
+      responses:
+        "200":
+          description: Status updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminShipmentItem"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/shipping/shipments/{shipmentUuid}/override:
+    post:
+      tags: [Admin / Shipping]
+      summary: Manual override shipment status (SHIPPING.MANUAL_OVERRIDE)
+      operationId: manualOverrideAdminShipment
+      description: >
+        (SRS §3.6.2 – Admin RBAC SHIPPING.MANUAL_OVERRIDE) Grants Admin/Support
+        the ability to force-override a shipment status to any target state.
+        Mandatory reason field (≥5 chars) is recorded in Audit Log with SENSITIVE tag.
+        Emits ShipmentOverrideApplied event log and publishes realtime WebSocket update.
+      parameters:
+        - name: shipmentUuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManualOverrideShipmentRequest"
+      responses:
+        "200":
+          description: Shipment status overridden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminShipmentItem"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/shipping/shipments/{shipmentUuid}/manual-override:
+    post:
+      tags: [Admin / Shipping]
+      summary: Manual override shipment status
+      operationId: manualOverrideAdminShipmentBySupport
+      description: Requires SHIPPING.MANUAL_OVERRIDE. The reason is mandatory and is recorded in Audit Log and Event Log.
+      parameters:
+        - name: shipmentUuid
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ManualOverrideShipmentRequest"
+      responses:
+        "200":
+          description: Shipment status overridden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminShipmentItem"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/shipping/quote:
+    post:
+      tags: [Admin / Shipping]
+      summary: Quote GHN shipping cost and delivery estimate
+      operationId: quoteAdminShipment
+      description: Requires SHIPPING.QUOTE. Provide orderId, or destination GHN district/ward codes, weight, and declared value.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  required: [orderId]
+                  properties:
+                    orderId:
+                      type: string
+                      format: uuid
+                    toDistrictId:
+                      type: integer
+                      minimum: 1
+                    toWardCode:
+                      type: string
+                    weightGrams:
+                      type: integer
+                      minimum: 1
+                    declaredValue:
+                      type: number
+                      minimum: 0
+                - type: object
+                  required: [toDistrictId, toWardCode, weightGrams]
+                  properties:
+                    toDistrictId:
+                      type: integer
+                      minimum: 1
+                    toWardCode:
+                      type: string
+                    weightGrams:
+                      type: integer
+                      minimum: 1
+                    declaredValue:
+                      type: number
+                      minimum: 0
+      responses:
+        "200":
+          description: GHN quote or explicit fallback when GHN is not configured
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AdminShippingQuote"
+        "400":
+          $ref: "#/components/responses/ValidationError"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/shipping/eligible-orders:
+    get:
+      tags: [Admin / Shipping]
+      summary: List orders eligible for new shipment creation
+      operationId: listAdminEligibleOrders
+      description: >
+        Returns paid orders that have no active non-cancelled shipment.
+        Used in the Create Shipment modal to allow Admin to select an order and assign a carrier.
+      responses:
+        "200":
+          description: List of eligible orders
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AdminEligibleOrder"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /admin/shipping/export:
+    get:
+      tags: [Admin / Shipping]
+      summary: Export shipment list as CSV
+      operationId: exportAdminShipments
+      description: >
+        Exports up to 1,000 shipment records as a UTF-8 BOM CSV file for Excel.
+        Accepts the same filter parameters as listAdminShipments.
+      parameters:
+        - name: search
+          in: query
+          schema:
+            type: string
+        - name: carrier
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: CSV file download
+          content:
+            text/csv:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid authentication token
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Forbidden:
+      description: Insufficient role (requires ADMIN or SUPPORT)
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    ValidationError:
+      description: Request validation failed
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        statusCode:
+          type: integer
+          example: 403
+        code:
+          type: string
+          example: FORBIDDEN
+        message:
+          type: string
+          example: Bạn không có quyền truy cập chức năng này.
+        timestamp:
+          type: string
+          format: date-time
+        traceId:
+          type: string
+          format: uuid
+
+    CarrierMetric:
+      type: object
+      properties:
+        carrierCode:
+          type: string
+          example: GHN
+        carrierName:
+          type: string
+          example: Giao Hàng Nhanh
+        totalShipments:
+          type: integer
+        deliveredShipments:
+          type: integer
+        successRate:
+          type: number
+          format: float
+          example: 92.5
+        avgDeliveryDays:
+          type: number
+          format: float
+          example: 2.4
+
+    AdminShippingStats:
+      type: object
+      properties:
+        activeShipments:
+          type: integer
+          description: Lô đang vận chuyển (READY_FOR_PICKUP + PICKED_UP + IN_TRANSIT)
+          example: 3410
+        readyForPickupCount:
+          type: integer
+        inTransitCount:
+          type: integer
+        activeChange:
+          type: string
+          example: "-8.2% so với tuần trước"
+        deliveredCount:
+          type: integer
+          example: 428
+        deliveredToday:
+          type: integer
+          example: 889
+        issuesCount:
+          type: integer
+          description: Failed + Returned
+          example: 19
+        issuesAttention:
+          type: integer
+          description: Lô thất lạc cần xử lý khẩn
+          example: 4
+        successRate:
+          type: number
+          format: float
+          example: 98.7
+        successRateChange:
+          type: string
+          example: "▲ Cao hơn 1.2% tháng trước"
+        totalShipments:
+          type: integer
+          example: 3857
+        carrierMetrics:
+          type: array
+          items:
+            $ref: "#/components/schemas/CarrierMetric"
+
+    AdminShippingQuote:
+      type: object
+      required: [carrierCode, serviceType, shippingFee, estimatedDaysMin, estimatedDaysMax, feeSource]
+      properties:
+        carrierCode:
+          type: string
+          enum: [GHN]
+        serviceType:
+          type: string
+        shippingFee:
+          type: number
+          nullable: true
+        estimatedDaysMin:
+          type: integer
+        estimatedDaysMax:
+          type: integer
+        estimatedDeliveryAt:
+          type: string
+          format: date-time
+          nullable: true
+        feeSource:
+          type: string
+          enum: [GHN, ORDER_CHECKOUT, UNAVAILABLE]
+
+    AdminShipmentHistory:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: UUID of history record
+        historyId:
+          type: string
+          format: uuid
+        time:
+          type: string
+          example: "10:31 SA 08/11/2026"
+        event:
+          type: string
+          example: Đã giao thành công đến người nhận
+        location:
+          type: string
+          example: Hà Nội, Ba Đình
+        status:
+          type: string
+          example: DELIVERED
+        eventKey:
+          type: string
+          example: ShipmentDelivered_abc123
+        occurredAt:
+          type: string
+          format: date-time
+
+    AdminShipmentItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: UUID of the shipment
+        shipmentId:
+          type: string
+          format: uuid
+        shipmentCode:
+          type: string
+          example: SHP-9882341
+        trackingCode:
+          type: string
+          example: GHN-NX-MVP-2293180B8C3F
+        trackingNumber:
+          type: string
+        orderId:
+          type: string
+          format: uuid
+        orderCode:
+          type: string
+          example: ORD-4491
+        orderPrice:
+          type: string
+          example: "310,550,000 đ"
+        carrier:
+          type: string
+          example: Giao Hàng Nhanh
+        carrierCode:
+          type: string
+          enum: [GHN, GHTK, VTP, VNPOST]
+        serviceType:
+          type: string
+          example: GHN Standard (Nexus)
+        senderName:
+          type: string
+          example: Nexus SELLER DEV
+        senderLocation:
+          type: string
+          example: Hà Nội
+        senderUserId:
+          type: string
+          format: uuid
+          nullable: true
+        recipientName:
+          type: string
+          example: Trần Thu Hà
+        recipientAddress:
+          type: string
+          example: 45 Hàng Bông, Hoàn Kiếm, Hà Nội
+        recipientPhone:
+          type: string
+          example: "0912-xxx-345"
+        weight:
+          type: string
+          example: 1.2 kg
+        status:
+          type: string
+          enum: [DELIVERING, TRANSIT, FAILED, RETURNED, DONE]
+          description: Mapped UI status
+        rawStatus:
+          type: string
+          enum: [READY_FOR_PICKUP, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED, RETURNED, CANCELLED]
+          description: Raw database status
+        shippingFee:
+          type: number
+          example: 35000
+        productName:
+          type: string
+          example: Rolex Submariner Date 126610LN
+        skuCode:
+          type: string
+          example: SKU-RLX-SUB-2024
+        failureReason:
+          type: string
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        history:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminShipmentHistory"
+
+    AdminShipmentListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/AdminShipmentItem"
+        totalItems:
+          type: integer
+        page:
+          type: integer
+        pageSize:
+          type: integer
+        summary:
+          type: object
+          properties:
+            activeCount:
+              type: integer
+            deliveredCount:
+              type: integer
+            issuesCount:
+              type: integer
+            successRate:
+              type: number
+
+    AdminEligibleOrder:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: UUID of the order
+        orderId:
+          type: string
+          format: uuid
+        orderCode:
+          type: string
+          example: ORD-4491
+        buyerName:
+          type: string
+        buyerPhone:
+          type: string
+        sellerName:
+          type: string
+        totalAmount:
+          type: number
+          example: 310550000
+        shippingFee:
+          type: number
+          example: 35000
+        shippingMethod:
+          type: string
+          example: GHN
+        recipientName:
+          type: string
+        recipientPhone:
+          type: string
+        recipientAddress:
+          type: string
+        itemsCount:
+          type: integer
+        productName:
+          type: string
+        skuCode:
+          type: string
+
+    CreateAdminShipmentRequest:
+      type: object
+      required: [orderId, carrierCode]
+      properties:
+        orderId:
+          type: string
+          format: uuid
+          description: UUID of the eligible order
+        carrierCode:
+          type: string
+          example: GHN
+          description: Carrier code (GHN, GHTK, VTP, VNPOST...)
+        serviceType:
+          type: string
+          maxLength: 80
+          description: Optional carrier service type label
+        customTrackingNumber:
+          type: string
+          maxLength: 100
+          description: Optional custom tracking number; auto-generated if omitted
+        note:
+          type: string
+          maxLength: 500
+          description: Operational note (e.g. fragile item, high-value insured)
+
+    UpdateAdminShipmentStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [READY_FOR_PICKUP, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED, RETURNED, CANCELLED]
+        note:
+          type: string
+          maxLength: 500
+          description: Optional note for status update
+
+    ManualOverrideShipmentRequest:
+      type: object
+      required: [status, reason]
+      properties:
+        status:
+          type: string
+          enum: [READY_FOR_PICKUP, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED, RETURNED, CANCELLED]
+          description: Target status to force-apply
+        reason:
+          type: string
+          minLength: 5
+          maxLength: 500
+          description: >
+            Mandatory reason for override (audit trail). Minimum 5 characters.
+            Example: "Đã nhận biên bản bàn giao ký tên từ GHN Hà Nội"
+        location:
+          type: string
+          maxLength: 200
+          description: Optional location context (e.g. "Admin Control Center – Hà Nội Hub")
+        note:
+          type: string
+          maxLength: 500
+          description: Additional operational note
+

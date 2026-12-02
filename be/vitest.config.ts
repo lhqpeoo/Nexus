@@ -1,0 +1,2 @@
+import { defineConfig } from 'vitest/config';
+export default defineConfig({ test: { include: ['tests/**/*.test.ts','../fe/tests/**/*.test.ts'], coverage: { provider: 'v8', include: ['src/modules/user/services/**','src/modules/user/controllers/**','src/modules/user/routes/**','src/shared/**','src/config/**','src/app.ts','src/gateway/**'], reporter: ['text','json-summary'], thresholds: { lines: 70, functions: 70, statements: 70, branches: 70 } } } });
