@@ -1,4 +1,5 @@
 import { ApiError, apiClient, getAccessToken, refreshSession } from '../../../api/api-client';
+import { buildWsUrl } from '../../../api/ws-url';
 import type {
   ApiEnvelope,
   BuyerAuctionDetail,
@@ -87,8 +88,7 @@ function connectBuyerAuction(
 ): Promise<void> {
   const token = getAccessToken();
   if (!token) return Promise.reject(new ApiError(401, 'AUTH_REQUIRED', 'Vui lòng đăng nhập lại.'));
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const socket = new WebSocket(`${protocol}//${window.location.host}/api/v1/buyer/auctions/stream`);
+  const socket = new WebSocket(buildWsUrl('/api/v1/buyer/auctions/stream'));
 
   return new Promise((resolve, reject) => {
     let completed = false;

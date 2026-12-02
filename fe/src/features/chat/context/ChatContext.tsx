@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { toast } from 'sonner';
 import { getAccessToken } from '../../../api/client';
+import { buildWsUrl } from '../../../api/ws-url';
 import { useAuth } from '../../../context/AuthContext';
 import { useRoutePath } from '../../../components/ui/RouterShim';
 import { chatService } from '../services/chat-service';
@@ -367,8 +368,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       const token = getAccessToken();
       if (!token) return;
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/api/v1/chat/stream`;
+      const wsUrl = buildWsUrl('/api/v1/chat/stream');
       const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 

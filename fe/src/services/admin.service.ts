@@ -1,4 +1,5 @@
 import { getAccessToken, invalidateRequestCache, request, refreshSession } from '../api/client';
+import { buildWsUrl } from '../api/ws-url';
 
 import { adminDashboardService } from '../features/commerce/services/admin-dashboard-service';
 import type { AdminDashboardData, DashboardRange } from '../features/commerce/types/admin-dashboard-types';
@@ -955,8 +956,7 @@ function ensureAdminSocket(): void {
   }
 
   notifyStatus('CONNECTING');
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsUrl = `${protocol}//${window.location.host}/api/v1/admin/stream`;
+  const wsUrl = buildWsUrl('/api/v1/admin/stream');
   const ws = new WebSocket(wsUrl);
   sharedSocket = ws;
   let forbidden=false;
