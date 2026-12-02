@@ -74,6 +74,9 @@ export function createApp(
   const app = express();
 
   app.disable('x-powered-by');
+  if (options.secure || process.env.RENDER) {
+    app.set('trust proxy', 1);
+  }
 
   app.use((req, res, next) => {
     res.locals.traceId = randomUUID();

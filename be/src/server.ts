@@ -311,7 +311,7 @@ async function start() {
       .finally(() => { issuingReceipts = false; });
   }, 15000);
   receiptTimer.unref();
-  const server = app.listen(env.PORT, '127.0.0.1', () => logger.info({ port: env.PORT, useOrm }, 'server listening'));
+  const server = app.listen(env.PORT, '0.0.0.0', () => logger.info({ port: env.PORT, useOrm }, 'server listening'));
   buyerAuctionRealtime.attach(server);
   adminRealtime.attach(server);
   chatRealtime.attach(server);
