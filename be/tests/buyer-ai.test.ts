@@ -122,6 +122,16 @@ describe('Gemini transport', () => {
     expect(JSON.parse(init.body as string).generationConfig.responseMimeType).toBe('application/json');
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
+  it('routes Vertex AI Express Mode keys (AQ.*) to aiplatform.googleapis.com and falls back on 404 model', async () => {
+    const fetcher=vi.fn()
+      .mockResolvedValueOnce(new Response('not found',{status:404}))
+      .mockResolvedValueOnce(new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:'{"answer":"OK","productIds":[]}'}]}}]})));
+    const client=new GeminiClient('AQ.fixture-vertex-key','gemini-3.1-flash-lite',fetcher as unknown as typeof fetch);
+    await expect(client.generate('instruction',{message:'Hi'},{type:'OBJECT'})).resolves.toMatchObject({answer:'OK'});
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect((fetcher.mock.calls[0] as unknown as [string])[0]).toBe('https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.1-flash-lite:generateContent');
+    expect((fetcher.mock.calls[1] as unknown as [string])[0]).toBe('https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent');
+  });
   it.each([[429,'AI_QUOTA_EXCEEDED'],[403,'AI_PROVIDER_CONFIGURATION'],[500,'AI_PROVIDER_UNAVAILABLE']])('maps status %s without exposing upstream error text', async (status,code) => {
     const client=new GeminiClient('fixture-secret','gemini-3.1-flash-lite',vi.fn(async()=>new Response('fixture-secret',{status:Number(status)})) as typeof fetch);
     const error=await client.generate('instruction',{},{}).catch(e=>e);

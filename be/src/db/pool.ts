@@ -8,7 +8,7 @@ export function createPool(env: Env): pg.Pool {
   if (env.DATABASE_URL) {
     return new Pool({
       connectionString: env.DATABASE_URL,
-      max: 10,
+      max: process.env.RENDER ? 5 : 10,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 10000,
       ssl: { rejectUnauthorized: false },

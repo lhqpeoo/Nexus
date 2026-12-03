@@ -44,7 +44,7 @@ export const envSchema = z.object({
   CLOUDINARY_API_SECRET: optionalSetting(z.string().trim().min(1)),
   USE_ORM_REPOSITORY: boolean.default(true),
   GEMINI_API_KEY: optionalSetting(z.string().trim().min(1)),
-  GEMINI_MODEL: z.string().trim().regex(/^gemini-[A-Za-z0-9._-]+$/).default('gemini-3.1-flash-lite'),
+  GEMINI_MODEL: z.string().trim().regex(/^gemini-[A-Za-z0-9._-]+$/).default('gemini-2.5-flash'),
 }).superRefine((v, ctx) => {
   const mail = [v.SMTP_HOST, v.SMTP_USER, v.SMTP_PASSWORD, v.SMTP_FROM];
   if (mail.some(Boolean) && !mail.every(Boolean))
