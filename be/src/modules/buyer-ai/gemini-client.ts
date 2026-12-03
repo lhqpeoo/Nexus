@@ -1,20 +1,20 @@
 import { AppError } from '../../shared/errors.js';
 import type { AiJsonGenerator } from './buyer-ai-types.js';
 
-const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'] as const;
+const FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest', 'gemini-3.5-flash'] as const;
 
-function buildEndpointUrl(key: string, model: string): string {
-  const encodedModel = encodeURIComponent(model);
-  if (key.startsWith('AQ.')) {
-    return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodedModel}:generateContent`;
-  }
-  return `https://generativelanguage.googleapis.com/v1beta/models/${encodedModel}:generateContent`;
+function buildAiStudioUrl(model: string): string {
+  return `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+}
+
+function buildVertexExpressUrl(model: string): string {
+  return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
 }
 
 export class GeminiClient implements AiJsonGenerator {
   private readonly key: string | undefined;
 
-  constructor(key: string | undefined, private readonly model = 'gemini-2.5-flash', private readonly fetcher: typeof fetch = fetch) {
+  constructor(key: string | undefined, private readonly model = 'gemini-3.5-flash-lite', private readonly fetcher: typeof fetch = fetch) {
     const trimmed = key?.trim();
     this.key = trimmed || undefined;
   }
@@ -28,16 +28,21 @@ export class GeminiClient implements AiJsonGenerator {
         contents: [{ role: 'user', parts: [{ text: JSON.stringify(input) }] }],
         generationConfig: { temperature: 0.2, maxOutputTokens: 4096, responseMimeType: 'application/json', responseSchema: schema },
       });
+      const makeInit = (): RequestInit => ({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.key! },
+        signal: AbortSignal.any([AbortSignal.timeout(25000), ...(signal ? [signal] : [])]),
+        body: requestBody,
+      });
       const candidateModels = [this.model, ...FALLBACK_MODELS.filter(m => m !== this.model)];
       let response: Response | undefined;
       for (const candidateModel of candidateModels) {
-        response = await this.fetcher(buildEndpointUrl(this.key, candidateModel), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.key },
-          signal: AbortSignal.any([AbortSignal.timeout(25000), ...(signal ? [signal] : [])]),
-          body: requestBody,
-        });
+        response = await this.fetcher(buildAiStudioUrl(candidateModel), makeInit());
         if (response.status !== 404) break;
+      }
+      if (response && [401, 403].includes(response.status) && this.key.startsWith('AQ.')) {
+        const vertexFallback = await this.fetcher(buildVertexExpressUrl('gemini-3.5-flash-lite'), makeInit());
+        if (vertexFallback.ok || vertexFallback.status === 429) response = vertexFallback;
       }
       if (!response) throw new AppError(502, 'AI_PROVIDER_UNAVAILABLE', 'Chưa kết nối được trợ lý AI. Vui lòng thử lại.');
       if (response.status === 429) throw new AppError(429, 'AI_QUOTA_EXCEEDED', 'Trợ lý AI đang bận hoặc đã đạt giới hạn sử dụng. Vui lòng thử lại sau.');

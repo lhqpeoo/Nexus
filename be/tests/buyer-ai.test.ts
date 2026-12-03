@@ -122,15 +122,15 @@ describe('Gemini transport', () => {
     expect(JSON.parse(init.body as string).generationConfig.responseMimeType).toBe('application/json');
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
-  it('routes Vertex AI Express Mode keys (AQ.*) to aiplatform.googleapis.com and falls back on 404 model', async () => {
+  it('falls back to gemini-3.5-flash-lite on retired 404 model and supports AQ.* keys on AI Studio with Vertex fallback', async () => {
     const fetcher=vi.fn()
-      .mockResolvedValueOnce(new Response('not found',{status:404}))
+      .mockResolvedValueOnce(new Response('model retired',{status:404}))
       .mockResolvedValueOnce(new Response(JSON.stringify({candidates:[{finishReason:'STOP',content:{parts:[{text:'{"answer":"OK","productIds":[]}'}]}}]})));
-    const client=new GeminiClient('AQ.fixture-vertex-key','gemini-3.1-flash-lite',fetcher as unknown as typeof fetch);
+    const client=new GeminiClient('AQ.fixture-aistudio-key','gemini-3.1-flash-lite',fetcher as unknown as typeof fetch);
     await expect(client.generate('instruction',{message:'Hi'},{type:'OBJECT'})).resolves.toMatchObject({answer:'OK'});
     expect(fetcher).toHaveBeenCalledTimes(2);
-    expect((fetcher.mock.calls[0] as unknown as [string])[0]).toBe('https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3.1-flash-lite:generateContent');
-    expect((fetcher.mock.calls[1] as unknown as [string])[0]).toBe('https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-2.5-flash:generateContent');
+    expect((fetcher.mock.calls[0] as unknown as [string])[0]).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent');
+    expect((fetcher.mock.calls[1] as unknown as [string])[0]).toBe('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent');
   });
   it.each([[429,'AI_QUOTA_EXCEEDED'],[403,'AI_PROVIDER_CONFIGURATION'],[500,'AI_PROVIDER_UNAVAILABLE']])('maps status %s without exposing upstream error text', async (status,code) => {
     const client=new GeminiClient('fixture-secret','gemini-3.1-flash-lite',vi.fn(async()=>new Response('fixture-secret',{status:Number(status)})) as typeof fetch);
