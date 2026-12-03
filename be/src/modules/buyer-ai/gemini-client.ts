@@ -11,12 +11,21 @@ function buildVertexExpressUrl(model: string): string {
   return `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent`;
 }
 
+function sanitizeApiKey(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  const cleaned = raw
+    .trim()
+    .replace(/^GEMINI_API_KEY\s*=\s*/i, '')
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+  return cleaned || undefined;
+}
+
 export class GeminiClient implements AiJsonGenerator {
   private readonly key: string | undefined;
 
   constructor(key: string | undefined, private readonly model = 'gemini-3.5-flash-lite', private readonly fetcher: typeof fetch = fetch) {
-    const trimmed = key?.trim();
-    this.key = trimmed || undefined;
+    this.key = sanitizeApiKey(key);
   }
   get configured() { return Boolean(this.key); }
 
@@ -36,15 +45,35 @@ export class GeminiClient implements AiJsonGenerator {
       });
       const candidateModels = [this.model, ...FALLBACK_MODELS.filter(m => m !== this.model)];
       let response: Response | undefined;
+      let usedModel = this.model;
       for (const candidateModel of candidateModels) {
+        usedModel = candidateModel;
         response = await this.fetcher(buildAiStudioUrl(candidateModel), makeInit());
         if (response.status !== 404) break;
       }
       if (response && [401, 403].includes(response.status) && this.key.startsWith('AQ.')) {
         const vertexFallback = await this.fetcher(buildVertexExpressUrl('gemini-3.5-flash-lite'), makeInit());
-        if (vertexFallback.ok || vertexFallback.status === 429) response = vertexFallback;
+        if (vertexFallback.ok || vertexFallback.status === 429) {
+          usedModel = 'vertex:gemini-3.5-flash-lite';
+          response = vertexFallback;
+        }
       }
       if (!response) throw new AppError(502, 'AI_PROVIDER_UNAVAILABLE', 'Chưa kết nối được trợ lý AI. Vui lòng thử lại.');
+      if (!response.ok) {
+        const rawErr = await response.text().catch(() => '');
+        const safeErr = this.key ? rawErr.split(this.key).join('[REDACTED]') : rawErr;
+        console.warn(JSON.stringify({
+          level: 40,
+          time: new Date().toISOString(),
+          service: 'nexus-user',
+          code: 'GEMINI_UPSTREAM_ERROR',
+          httpStatus: response.status,
+          model: usedModel,
+          keyPrefix: this.key.slice(0, 6),
+          keyLen: this.key.length,
+          upstreamBody: safeErr.slice(0, 300),
+        }));
+      }
       if (response.status === 429) throw new AppError(429, 'AI_QUOTA_EXCEEDED', 'Trợ lý AI đang bận hoặc đã đạt giới hạn sử dụng. Vui lòng thử lại sau.');
       if ([400, 401, 403, 404].includes(response.status)) throw new AppError(503, 'AI_PROVIDER_CONFIGURATION', 'Trợ lý AI tạm thời chưa sẵn sàng. Vui lòng thử lại sau.');
       if (!response.ok) throw new AppError(502, 'AI_PROVIDER_UNAVAILABLE', 'Chưa kết nối được trợ lý AI. Vui lòng thử lại.');
